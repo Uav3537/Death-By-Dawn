@@ -1,0 +1,161 @@
+-- Ragdolls characters on death, with a death sound and a sound when the
+-- ragdoll lands on the environment.
+
+import { Sounds, waitPath } from "../../../shared/Assets"
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+--// Settings
+const LAND_SOUND_VOLUME = 1
+const DEATH_SOUND_VOLUME = 1
+
+const RagdollSounds = waitPath(Sounds, "Ragdoll")
+
+const processed: { [Instance]: boolean } = {}
+
+function setupCharacter(character: Model) {
+    if (processed[character]) return
+
+    const humanoid = character:FindFirstChildOfClass("Humanoid")
+    if (not humanoid) return
+
+    processed[character] = true
+
+    humanoid.BreakJointsOnDeath = false
+
+    const soundParent = character:FindFirstChild("HumanoidRootPart") ?? character
+
+    const deathSound = RagdollSounds:WaitForChild<Sound>("death"):Clone()
+    deathSound.Volume = DEATH_SOUND_VOLUME
+    deathSound.Parent = soundParent
+    deathSound.Name = "DeathSound"
+
+    const landSound = RagdollSounds:WaitForChild<Sound>("land"):Clone()
+    landSound.Volume = LAND_SOUND_VOLUME
+    landSound.Parent = soundParent
+    landSound.Name = "LandSound"
+
+    --// Ragdoll
+    function ragdoll() {
+        if (humanoid:GetAttribute("Ragdolled")) return
+        humanoid:SetAttribute("Ragdolled", true)
+
+        deathSound:Play()
+
+        for (const joint of character:GetDescendants()) {
+            if (joint:IsA("Motor6D") and joint.Part0 and joint.Part1) {
+                const attachment0 = Instance.new("Attachment")
+                const attachment1 = Instance.new("Attachment")
+
+                attachment0.CFrame = joint.C0
+                attachment1.CFrame = joint.C1
+
+                attachment0.Parent = joint.Part0
+                attachment1.Parent = joint.Part1
+
+                const socket = Instance.new("BallSocketConstraint")
+                socket.Attachment0 = attachment0
+                socket.Attachment1 = attachment1
+
+                socket.LimitsEnabled = true
+                socket.TwistLimitsEnabled = true
+
+                socket.Parent = joint.Parent
+
+                joint:Destroy()
+            }
+        }
+
+        -- Enable physical collisions
+        for (const part of character:GetDescendants()) {
+            if (part:IsA("BasePart")) part.CanCollide = true
+        }
+    }
+
+    humanoid.Died:Connect(ragdoll)
+
+    --// Land Sound Detection
+
+    let touchingEnvironment: { [BasePart]: boolean } = {}
+
+    function isEnvironmentPart(part: BasePart): boolean {
+        if (part:IsDescendantOf(character)) return false
+
+        -- Ignore all player characters and NPCs
+        for (const model of workspace:GetChildren()) {
+            if (model:IsA("Model") and model ~= character and model:FindFirstChildOfClass("Humanoid")) {
+                if (part:IsDescendantOf(model)) return false
+            }
+        }
+
+        -- Ignore parts inside nested NPC/player models
+        let ancestor = part.Parent
+        while (ancestor and ancestor ~= workspace) {
+            if (ancestor:IsA("Model") and ancestor:FindFirstChildOfClass("Humanoid")) return false
+            ancestor = ancestor.Parent
+        }
+
+        return true
+    }
+
+    function checkEnvironmentContact() {
+        if (not humanoid:GetAttribute("Ragdolled")) return
+
+        const currentlyTouching: { [BasePart]: boolean } = {}
+
+        for (const bodyPart of character:GetDescendants()) {
+            if (bodyPart:IsA("BasePart")) {
+                for (const hit of bodyPart:GetTouchingParts()) {
+                    if (isEnvironmentPart(hit)) currentlyTouching[hit] = true
+                }
+            }
+        }
+
+        const wasTouching = next(touchingEnvironment) ~= nil
+        const isTouching = next(currentlyTouching) ~= nil
+
+        -- Only play when going from no contact to contact
+        if (not wasTouching and isTouching) landSound:Play()
+
+        touchingEnvironment = currentlyTouching
+    }
+
+    -- Check continuously for contact changes
+    let contactConnection: RBXScriptConnection | nil = nil
+
+    contactConnection = RunService.Heartbeat:Connect(() => {
+        if (not character.Parent) {
+            contactConnection?:Disconnect()
+            return
+        }
+
+        checkEnvironmentContact()
+    })
+}
+
+--// Existing Workspace Characters
+for (const descendant of workspace:GetDescendants()) {
+    if (descendant:IsA("Model") and descendant:FindFirstChildOfClass("Humanoid")) setupCharacter(descendant)
+}
+
+--// Newly Added Workspace Characters
+workspace.DescendantAdded:Connect(descendant => {
+    if (descendant:IsA("Humanoid")) {
+        const character = descendant.Parent
+        if (character and character:IsA("Model")) setupCharacter(character)
+    } elseif (descendant:IsA("Model") and descendant:FindFirstChildOfClass("Humanoid")) {
+        setupCharacter(descendant)
+    }
+})
+
+--// Player Characters
+Players.PlayerAdded:Connect(player => {
+    player.CharacterAdded:Connect(setupCharacter)
+    if (player.Character) setupCharacter(player.Character)
+})
+
+for (const player of Players:GetPlayers()) {
+    if (player.Character) setupCharacter(player.Character)
+    player.CharacterAdded:Connect(setupCharacter)
+}

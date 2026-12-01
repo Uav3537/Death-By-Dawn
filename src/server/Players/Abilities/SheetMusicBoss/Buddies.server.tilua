@@ -1,0 +1,217 @@
+-- SheetMusicBoss: Buddies (summons two planksmen beside the attacker)
+
+import { onAbility } from "../AbilityService"
+import { mount } from "../../../Assets/CharacterAssets"
+import { Models, waitPath } from "../../../../shared/Assets"
+
+const TweenService = game:GetService("TweenService")
+
+--//========================================================
+--// SETTINGS
+--//========================================================
+
+const SUMMON_DELAY = 1.5
+const SIDE_DISTANCE = 5
+const WALKIETALKIE_FADE_TIME = 1
+
+const NPC_FOLDER = waitPath(Models, "Characters", "Exclusives", "Killers", "SheetMusicBoss")
+const NPC_TEMPLATE = NPC_FOLDER:WaitForChild<Model>("planksman")
+
+--//========================================================
+--// LOAD ANIMATION
+--//========================================================
+
+function loadAnimationFromFolder(character: Model, animationName: string): AnimationTrack | nil {
+    const humanoid = character:FindFirstChildOfClass("Humanoid")
+    if (not humanoid) return nil
+
+    const configuration = character:FindFirstChild("Configuration")
+    if (not configuration) {
+        warn("No Configuration found in:", character.Name)
+        return nil
+    }
+
+    const animations = configuration:FindFirstChild("Animations")
+    if (not animations) {
+        warn("No Animations folder found in:", character.Name)
+        return nil
+    }
+
+    const animation = animations:FindFirstChild(animationName)
+    if (not animation or not animation:IsA("Animation")) {
+        warn("Could not find animation:", animationName, "in", character.Name, "Configuration > Animations")
+        return nil
+    }
+
+    let animator = humanoid:FindFirstChildOfClass("Animator")
+    if (not animator) {
+        const created = Instance.new("Animator")
+        created.Parent = humanoid
+        animator = created
+    }
+
+    return animator:LoadAnimation(animation)
+}
+
+--//========================================================
+--// RANDOM BUDDIES VOICELINE
+--//========================================================
+
+function playRandomBuddiesVoiceLine(character: Model) {
+    const head = character:FindFirstChild("Head")
+    if (not head) return
+
+    -- Finds Buddies1, Buddies2, Buddies3, etc.
+    const voiceLines: Sound[] = []
+    for (const object of head:GetChildren()) {
+        if (object:IsA("Sound") and string.match(object.Name, "^Buddies%d+$")) {
+            voiceLines:push(object)
+        }
+    }
+
+    if (voiceLines.length == 0) {
+        warn("No Buddies voice lines found in:", character.Name)
+        return
+    }
+
+    -- Stop other sounds in the Head.
+    for (const object of head:GetChildren()) {
+        if (object:IsA("Sound")) object:Stop()
+    }
+
+    voiceLines[math.random(1, voiceLines.length)]:Play()
+}
+
+--//========================================================
+--// WALKIETALKIE
+--//========================================================
+
+function setWalkietalkieVisible(character: Model) {
+    const walkietalkie = character:FindFirstChild("WalkieTalkie", true)
+    if (not walkietalkie) {
+        warn("Walkietalkie not found in:", character.Name)
+        return
+    }
+
+    if (walkietalkie:IsA("BasePart")) {
+        walkietalkie.Transparency = 0
+    } elseif (walkietalkie:IsA("Decal") or walkietalkie:IsA("Texture")) {
+        walkietalkie.Transparency = 0
+    } elseif (walkietalkie:IsA("ImageLabel") or walkietalkie:IsA("ImageButton")) {
+        walkietalkie.ImageTransparency = 0
+    }
+}
+
+function fadeObject(object: Instance, tweenInfo: TweenInfo) {
+    if (object:IsA("BasePart")) {
+        TweenService:Create(object, tweenInfo, { Transparency: 1 }):Play()
+    } elseif (object:IsA("Decal") or object:IsA("Texture")) {
+        TweenService:Create(object, tweenInfo, { Transparency: 1 }):Play()
+    } elseif (object:IsA("ImageLabel") or object:IsA("ImageButton")) {
+        TweenService:Create(object, tweenInfo, { ImageTransparency: 1 }):Play()
+    }
+}
+
+function fadeWalkietalkie(character: Model) {
+    const walkietalkie = character:FindFirstChild("WalkieTalkie", true)
+    if (not walkietalkie) return
+
+    const tweenInfo = TweenInfo.new(WALKIETALKIE_FADE_TIME, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+
+    -- Fade the main object, then everything inside it.
+    fadeObject(walkietalkie, tweenInfo)
+    for (const object of walkietalkie:GetDescendants()) {
+        fadeObject(object, tweenInfo)
+    }
+}
+
+--//========================================================
+--// SPAWN SOUND
+--//========================================================
+
+function playSpawnSound(npc: Model) {
+    const hrp = npc:FindFirstChild("HumanoidRootPart")
+    if (not hrp) return
+
+    const spawnSound = hrp:FindFirstChild("spawn")
+    if (spawnSound and spawnSound:IsA("Sound")) spawnSound:Play()
+}
+
+--//========================================================
+--// SPAWN PLANKSMAN
+--//========================================================
+
+function spawnPlanksman(attackerCharacter: Model, side: "Right" | "Left"): Model | nil {
+    const attackerHRP = attackerCharacter:FindFirstChild<BasePart>("HumanoidRootPart")
+    if (not attackerHRP) return nil
+
+    const npc = NPC_TEMPLATE:Clone()
+
+    -- Its sounds and animations live in Assets; put them back before it spawns.
+    mount(npc)
+
+    -- Position relative to the attacker's right/left.
+    const sideOffset = side == "Right"
+        ? attackerHRP.CFrame.RightVector * SIDE_DISTANCE
+        : -attackerHRP.CFrame.RightVector * SIDE_DISTANCE
+
+    const spawnPosition = attackerHRP.Position + sideOffset - Vector3.new(0, 0.5, 0)
+
+    -- Face the same direction as the attacker.
+    const spawnCFrame = CFrame.new(spawnPosition, spawnPosition + attackerHRP.CFrame.LookVector)
+
+    npc:PivotTo(spawnCFrame)
+    npc.Parent = workspace:WaitForChild("Players"):WaitForChild("Killers")
+
+    playSpawnSound(npc)
+
+    task.spawn(() => {
+        task.wait(2)
+        npc:WaitForChild<BasePart>("HumanoidRootPart").Anchored = false
+    })
+
+    return npc
+}
+
+--//========================================================
+--// SUMMON
+--//========================================================
+
+function performSummon(player: Player, character: Model) {
+    if (not character.Parent) return
+
+    const humanoid = character:FindFirstChildOfClass("Humanoid")
+    const hrp = character:FindFirstChild("HumanoidRootPart")
+
+    if (not humanoid or not hrp) return
+    if (humanoid.Health <= 0) return
+
+    setWalkietalkieVisible(character)
+
+    const summonAnimation = loadAnimationFromFolder(character, "Summon")
+    if (not summonAnimation) return
+
+    summonAnimation.Looped = false
+    summonAnimation:Play(0)
+
+    playRandomBuddiesVoiceLine(character)
+
+    -- Fade the walkie-talkie when the summon animation finishes
+    task.spawn(() => {
+        summonAnimation.Stopped:Wait()
+        if (not character.Parent or humanoid.Health <= 0) return
+        fadeWalkietalkie(character)
+    })
+
+    task.wait(SUMMON_DELAY)
+    if (not character.Parent or humanoid.Health <= 0) return
+
+    spawnPlanksman(character, "Right")
+
+    task.wait(SUMMON_DELAY)
+    if (not character.Parent or humanoid.Health <= 0) return
+
+    spawnPlanksman(character, "Left")
+}
+
+onAbility("Buddies", performSummon)

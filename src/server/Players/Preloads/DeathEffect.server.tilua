@@ -1,0 +1,29 @@
+-- Tells every client when any humanoid dies ("DeathEffect" bridge message).
+
+const Players = game:GetService("Players")
+
+function trackHumanoid(humanoid: Instance | nil) {
+    if (humanoid and humanoid:IsA("Humanoid")) {
+        humanoid.Died:Connect(() => {
+            bridge.sendAll("DeathEffect")
+        })
+    }
+}
+
+-- Track all characters (players)
+Players.PlayerAdded:Connect(player => {
+    player.CharacterAdded:Connect(character => {
+        trackHumanoid(character:WaitForChild("Humanoid", 5))
+    })
+})
+
+-- Also track existing characters (if the game already started)
+for (const player of Players:GetPlayers()) {
+    const humanoid = player.Character?:FindFirstChild("Humanoid")
+    if (humanoid) trackHumanoid(humanoid)
+}
+
+-- Track NPCs in Workspace
+workspace.DescendantAdded:Connect(descendant => {
+    if (descendant:IsA("Humanoid")) trackHumanoid(descendant)
+})

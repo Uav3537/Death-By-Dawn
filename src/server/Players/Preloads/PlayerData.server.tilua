@@ -1,0 +1,130 @@
+-- Owned / equipped characters: saved per player, bought and equipped through
+-- the "Character" bridge message.
+
+import Killers from "../../../shared/Data/Killers"
+import Survivors from "../../../shared/Data/Survivors"
+import type { CharacterInfo } from "../../../shared/Data/Types"
+
+const Players = game:GetService("Players")
+const DataStoreService = game:GetService("DataStoreService")
+
+const DataStore = DataStoreService:GetDataStore("BetaTestingV1")
+
+type SavedData = { Killers?: string[], Survivors?: string[] }
+
+-- CREATE FOLDERS
+function setupFolders(player: Player) {
+    const bought = Instance.new("Folder")
+    bought.Name = "BoughtCharacters"
+    bought.Parent = player
+
+    const killers = Instance.new("Folder")
+    killers.Name = "Killers"
+    killers.Parent = bought
+
+    const survivors = Instance.new("Folder")
+    survivors.Name = "Survivors"
+    survivors.Parent = bought
+
+    const killerEquip = Instance.new("Folder")
+    killerEquip.Name = "KillerEquipped"
+    killerEquip.Parent = player
+
+    const survivorEquip = Instance.new("Folder")
+    survivorEquip.Name = "SurvivorEquipped"
+    survivorEquip.Parent = player
+}
+
+function boughtFolder(player: Player, typeName: string): Instance {
+    return player:WaitForChild("BoughtCharacters"):WaitForChild(typeName)
+}
+
+function addValue(name: string, parent: Instance) {
+    const value = Instance.new("BoolValue")
+    value.Name = name
+    value.Parent = parent
+}
+
+-- If nothing is equipped, equip the starter of that module
+function autoEquipStarter(module: { [string]: CharacterInfo }, equipFolder: Instance) {
+    if (equipFolder:GetChildren().length > 0) return
+
+    for (const [name, info] of pairs(module)) {
+        if (info.Starter) {
+            addValue(name, equipFolder)
+            break
+        }
+    }
+}
+
+function loadData(player: Player) {
+    let data: SavedData | nil = nil
+    const result = pcall(() => DataStore:GetAsync(tostring(player.UserId)))
+    if (result.success) {
+        const [value] = result.data
+        data = value
+    }
+
+    if (data) {
+        const killers: string[] = data.Killers ?? []
+        const survivors: string[] = data.Survivors ?? []
+        for (const name of killers) addValue(name, boughtFolder(player, "Killers"))
+        for (const name of survivors) addValue(name, boughtFolder(player, "Survivors"))
+    }
+
+    -- New players and players with empty equips both get the starters
+    autoEquipStarter(Killers, player:WaitForChild("KillerEquipped"))
+    autoEquipStarter(Survivors, player:WaitForChild("SurvivorEquipped"))
+}
+
+-- SAVE DATA
+function saveData(player: Player) {
+    const data: { Killers: string[], Survivors: string[] } = { Killers: [], Survivors: [] }
+
+    for (const v of boughtFolder(player, "Killers"):GetChildren()) data.Killers:push(v.Name)
+    for (const v of boughtFolder(player, "Survivors"):GetChildren()) data.Survivors:push(v.Name)
+
+    pcall(() => DataStore:SetAsync(tostring(player.UserId), data))
+}
+
+-- PLAYER JOIN
+Players.PlayerAdded:Connect(player => {
+    setupFolders(player)
+    loadData(player)
+})
+
+Players.PlayerRemoving:Connect(saveData)
+
+-- BUY / EQUIP
+bridge.onServer("Character", (player: Player, action: unknown, typeName: unknown, characterName: unknown) => {
+    if (typeof typeName ~= "string" or typeof characterName ~= "string") return
+
+    const module = typeName == "Killers" ? Killers : Survivors
+    const data = module[characterName]
+    if (not data) return
+
+    const bought = player:FindFirstChild("BoughtCharacters")?:FindFirstChild(typeName)
+    const equipFolder = player:FindFirstChild(typeName == "Killers" ? "KillerEquipped" : "SurvivorEquipped")
+    if (not bought or not equipFolder) return
+
+    -- BUY
+    if (action == "Buy") {
+        if (data.Starter) return
+
+        const price = data.Price ?? 0
+        const points = player:FindFirstChild("leaderstats")?:FindFirstChild("Points")
+
+        if (points and points:IsA("IntValue") and points.Value >= price) {
+            points.Value -= price
+            addValue(characterName, bought)
+        }
+    }
+
+    -- EQUIP
+    if (action == "Equip") {
+        if (not data.Starter and not bought:FindFirstChild(characterName)) return
+
+        equipFolder:ClearAllChildren()
+        addValue(characterName, equipFolder)
+    }
+})

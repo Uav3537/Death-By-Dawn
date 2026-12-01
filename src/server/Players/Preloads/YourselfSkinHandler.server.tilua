@@ -1,0 +1,28 @@
+-- Applies the player's own avatar to characters whose Humanoid has the
+-- "YourselfSkin" attribute.
+
+const Players = game:GetService("Players")
+
+Players.PlayerAdded:Connect(player => {
+    -- Skip if player is marked as Enemy
+    if (player:FindFirstChild("Enemy")) {
+        warn(player.Name + " is marked as Enemy. Skipping.")
+        return
+    }
+
+    player.CharacterAdded:Connect(character => {
+        const humanoid = character:FindFirstChildOfClass("Humanoid")
+
+        if (humanoid and humanoid:GetAttribute("YourselfSkin")) {
+            const result = pcall(() => Players:GetHumanoidDescriptionFromUserId(player.UserId))
+
+            if (result.success and result.data) {
+                humanoid:ApplyDescription(result.data)
+            } else {
+                warn("Failed to get HumanoidDescription for " + player.Name)
+            }
+        } else {
+            warn(player.Name + "'s humanoid is invalid or missing YourselfSkin attribute. Skipping.")
+        }
+    })
+})

@@ -1,0 +1,24 @@
+-- Shapes of the shop / emote data tables.
+
+export type CharacterInfo = {
+    Name: string,
+    Quote: string,
+    ImageAsset: string,
+    Price?: number,
+    Badge?: number,
+    Starter?: boolean,
+    DeveloperExclusive?: boolean,
+    PurchaseQuote?: string,
+}
+
+export type EmoteInfo = {
+    Description: string,
+    DevExclusive: boolean,
+    AnimationId: string,
+    HasFingers?: boolean,
+    HasMusic: boolean,
+    MusicId?: string,
+    MusicVolume?: number,
+    MusicStart?: number,
+    MusicEnd?: number,
+}

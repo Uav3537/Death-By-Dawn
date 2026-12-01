@@ -1,0 +1,66 @@
+-- Points / Malice leaderstats, saved per player.
+
+const DataStoreService = game:GetService("DataStoreService")
+const Players = game:GetService("Players")
+
+const dataStore = DataStoreService:GetDataStore("PlayerDataV1")
+
+type SavedStats = { Points?: number, Malice?: number }
+
+Players.PlayerAdded:Connect(player => {
+    const leaderstats = Instance.new("Folder")
+    leaderstats.Name = "leaderstats"
+    leaderstats.Parent = player
+
+    -- Points
+    const points = Instance.new("IntValue")
+    points.Name = "Points"
+    points.Parent = leaderstats
+
+    -- Malice
+    const malice = Instance.new("IntValue")
+    malice.Name = "Malice"
+    malice.Parent = leaderstats
+
+    -- Load data
+    const result = pcall(() => dataStore:GetAsync(tostring(player.UserId)))
+    const data: SavedStats | nil = result.success ? result.data[1] : nil
+
+    if (data) {
+        points.Value = data.Points ?? 0
+        malice.Value = data.Malice ?? 0
+    } else {
+        points.Value = 0
+        malice.Value = 0
+    }
+})
+
+-- Save function
+function savePlayer(player: Player) {
+    const leaderstats = player:FindFirstChild("leaderstats")
+    if (not leaderstats) return
+
+    const points = leaderstats:FindFirstChild("Points")
+    const malice = leaderstats:FindFirstChild("Malice")
+
+    if (not points or not points:IsA("IntValue") or not malice or not malice:IsA("IntValue")) return
+
+    const data = {
+        Points: points.Value,
+        Malice: malice.Value,
+    }
+
+    const result = pcall(() => dataStore:SetAsync(tostring(player.UserId), data))
+
+    if (not result.success) {
+        warn("Failed to save for", player.Name, result.error)
+    }
+}
+
+-- When player leaves
+Players.PlayerRemoving:Connect(savePlayer)
+
+-- When server shuts down
+game:BindToClose(() => {
+    for (const player of Players:GetPlayers()) savePlayer(player)
+})

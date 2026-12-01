@@ -1,0 +1,348 @@
+-- The game's character animator: movement animations from the character's
+-- "Animations" folder (NumberValues of asset ids), with placeholders, and a
+-- "Footstep" bridge message on each Footstep animation marker.
+
+const Players = game:GetService("Players")
+const player = Players.LocalPlayer
+
+-- === DEFAULT PLACEHOLDER ANIMATIONS ===
+const DefaultAnimIDs: { [string]: string } = {
+    idle: "rbxassetid://84500565318456",
+    walk: "http://www.roblox.com/asset/?id=88177469772999",
+    run: "rbxassetid://80679004784352",
+    climb: "http://www.roblox.com/asset/?id=180436334",
+    sit: "http://www.roblox.com/asset/?id=178130996",
+    swim: "http://www.roblox.com/asset/?id=180436334",
+    wave: "http://www.roblox.com/asset/?id=128777973",
+    point: "http://www.roblox.com/asset/?id=128853357",
+    dance1: "http://www.roblox.com/asset/?id=182435998",
+    laugh: "http://www.roblox.com/asset/?id=129423131",
+    cheer: "http://www.roblox.com/asset/?id=129423030",
+}
+
+let AnimIDs = table.clone(DefaultAnimIDs)
+
+const DEFAULT_WALK_MAX = 20
+const ADMIN_TOOL_WALK_MAX = 27
+
+let character: Model | nil = nil
+let humanoid: Humanoid | nil = nil
+let animator: Animator | nil = nil
+let movementTrack: AnimationTrack | nil = nil
+let emoteTrack: AnimationTrack | nil = nil
+let movementMarkerConns: RBXScriptConnection[] | nil = nil
+let emoteMarkerConns: RBXScriptConnection[] | nil = nil
+let detectSpeed = DEFAULT_WALK_MAX
+
+function safeDisconnectAll(connTable: RBXScriptConnection[] | nil) {
+    if (not connTable) return
+    for (const c of connTable) {
+        pcall(() => c:Disconnect())
+    }
+}
+
+-- === ANIMATION LOADING ===
+function loadAnimationTrack(animId: string): AnimationTrack | nil {
+    const currentAnimator = animator
+    if (not currentAnimator) return nil
+
+    const animation = Instance.new("Animation")
+    animation.AnimationId = animId
+
+    const loaded = pcall(() => currentAnimator:LoadAnimation(animation))
+
+    animation:Destroy()
+
+    if (loaded.success and loaded.data) return loaded.data
+
+    return nil
+}
+
+-- === ANIMATION MARKER HANDLER ===
+function attachMarkerHandler(track: AnimationTrack, onEnd: () => void): RBXScriptConnection[] {
+    const conns: RBXScriptConnection[] = []
+
+    -- Report a footstep whenever the Footstep marker is reached
+    conns:push(track:GetMarkerReachedSignal("Footstep"):Connect(() => {
+        if (not character) return
+
+        if (character:FindFirstChild("StepEvent")) {
+            bridge.send("Footstep")
+        }
+    }))
+
+    conns:push(track:GetMarkerReachedSignal("End"):Connect(() => {
+        pcall(onEnd)
+    }))
+
+    return conns
+}
+
+-- === STOP MOVEMENT ===
+function stopMovementTrack(transitionTime?: number) {
+    if (movementMarkerConns) {
+        safeDisconnectAll(movementMarkerConns)
+        movementMarkerConns = nil
+    }
+
+    const track = movementTrack
+    if (track) {
+        pcall(() => track:Stop(transitionTime ?? 0.1))
+        pcall(() => track:Destroy())
+        movementTrack = nil
+    }
+}
+
+-- === STOP EMOTE ===
+function stopEmoteTrack() {
+    if (emoteMarkerConns) {
+        safeDisconnectAll(emoteMarkerConns)
+        emoteMarkerConns = nil
+    }
+
+    const track = emoteTrack
+    if (track) {
+        pcall(() => track:Stop(0.1))
+        pcall(() => track:Destroy())
+        emoteTrack = nil
+    }
+}
+
+-- === REFRESH ANIMATION IDS ===
+function refreshAnimIDs() {
+    AnimIDs = table.clone(DefaultAnimIDs)
+
+    const animFolder = character?:FindFirstChild("Animations")
+    if (not animFolder) return
+
+    for (const [name] of pairs(AnimIDs)) {
+        const value = animFolder:FindFirstChild(name:sub(1, 1):upper() + name:sub(2) + "Animation")
+            ?? animFolder:FindFirstChild(name + "Animation")
+            ?? animFolder:FindFirstChild(name)
+
+        if (value and value:IsA("NumberValue")) {
+            AnimIDs[name] = "rbxassetid://" + value.Value
+        }
+    }
+}
+
+-- === PLAY MOVEMENT ANIMATION ===
+function playMovement(animName: string, transitionTime?: number, speed?: number) {
+    if (not humanoid or not animator) return
+
+    const animId = AnimIDs[animName]
+    if (not animId) return
+    if (emoteTrack) return
+
+    const current = movementTrack
+    if (current and current.Name == animName) {
+        if (speed) {
+            pcall(() => {
+                if (current.IsPlaying) current:AdjustSpeed(speed)
+            })
+        }
+        return
+    }
+
+    stopMovementTrack(transitionTime)
+
+    const track = loadAnimationTrack(animId)
+    if (not track) return
+
+    track.Priority = (animName == "walk" or animName == "run")
+        ? Enum.AnimationPriority.Movement
+        : Enum.AnimationPriority.Core
+
+    track.Name = animName
+
+    pcall(() => track:Play(transitionTime ?? 0.3))
+
+    if (speed) pcall(() => track:AdjustSpeed(speed))
+
+    movementTrack = track
+
+    movementMarkerConns = attachMarkerHandler(track, () => {
+        const playing = movementTrack
+        if (playing and playing.Name == animName) {
+            pcall(() => {
+                playing:Stop(0)
+                playing:Play(0)
+            })
+        }
+    })
+}
+
+-- === PLAY EMOTE ===
+function playEmote(emoteName: string) {
+    if (not humanoid or not animator) return
+
+    const animId = AnimIDs[emoteName]
+    if (not animId) return
+
+    stopMovementTrack(0.1)
+    stopEmoteTrack()
+
+    const track = loadAnimationTrack(animId)
+    if (not track) return
+
+    track.Priority = Enum.AnimationPriority.Action
+    track.Name = emoteName
+
+    pcall(() => track:Play(0.1))
+
+    emoteTrack = track
+
+    emoteMarkerConns = attachMarkerHandler(track, () => {
+        stopEmoteTrack()
+        playMovement("idle", 0.1, 1.0)
+    })
+
+    let endedConn: RBXScriptConnection | nil = nil
+
+    endedConn = track.Stopped:Connect(() => {
+        safeDisconnectAll(emoteMarkerConns)
+        emoteMarkerConns = nil
+
+        stopEmoteTrack()
+        playMovement("idle", 0.1, 1.0)
+
+        endedConn?:Disconnect()
+    })
+}
+
+-- === MOVEMENT DETECTION ===
+let moveState = "idle"
+
+function adjustMovementSpeed(playback: number) {
+    const track = movementTrack
+    if (track) pcall(() => track:AdjustSpeed(playback))
+}
+
+function updateMovementFromSpeed(speed: number) {
+    if (emoteTrack or not humanoid or not animator) return
+
+    -- Detect admin speed cap
+    const adminTool = character?:FindFirstChildWhichIsA("Tool")
+
+    if (adminTool and adminTool:FindFirstChild("Admin")) {
+        detectSpeed = ADMIN_TOOL_WALK_MAX
+    } else {
+        detectSpeed = DEFAULT_WALK_MAX
+    }
+
+    const moving = speed > 0.05
+
+    if (not moving) {
+        if (moveState ~= "idle") {
+            moveState = "idle"
+            playMovement("idle", 0.1, 1.0)
+        }
+        return
+    }
+
+    -- WALK
+    if (speed > 0.05 and speed < detectSpeed) {
+        const playback = math.clamp(speed / 14, 0.5, 2.5)
+
+        if (moveState ~= "walk") {
+            moveState = "walk"
+            playMovement("walk", 0.12, playback)
+        } else {
+            adjustMovementSpeed(playback)
+        }
+
+        return
+    }
+
+    -- RUN
+    if (speed >= detectSpeed) {
+        const playback = math.clamp(speed / 24, 0.6, 3.0)
+
+        if (moveState ~= "run") {
+            moveState = "run"
+            playMovement("run", 0.45, playback)
+        } else {
+            adjustMovementSpeed(playback)
+        }
+    }
+}
+
+-- === CHARACTER SETUP ===
+function onCharacterAdded(char: Model) {
+    stopMovementTrack()
+    stopEmoteTrack()
+
+    safeDisconnectAll(movementMarkerConns)
+    movementMarkerConns = nil
+
+    safeDisconnectAll(emoteMarkerConns)
+    emoteMarkerConns = nil
+
+    character = char
+    const charHumanoid = char:FindFirstChildOfClass("Humanoid")
+    humanoid = charHumanoid
+    char:WaitForChild("HumanoidRootPart", 5)
+
+    refreshAnimIDs()
+
+    if (not charHumanoid) return
+
+    let charAnimator = charHumanoid:FindFirstChildWhichIsA("Animator")
+    if (not charAnimator) {
+        const created = Instance.new("Animator")
+        created.Parent = charHumanoid
+        charAnimator = created
+    }
+    animator = charAnimator
+
+    playMovement("idle", 0.1, 1.0)
+
+    charHumanoid.Running:Connect(updateMovementFromSpeed)
+
+    charHumanoid.Died:Connect(() => {
+        stopMovementTrack(0.1)
+        stopEmoteTrack()
+    })
+
+    charHumanoid.Jumping:Connect(active => {
+        if (active) {
+            stopMovementTrack(0.05)
+            playMovement("jump", 0.05, 1.0)
+        }
+    })
+
+    charHumanoid.Climbing:Connect(speed => {
+        if (speed > 0) {
+            stopMovementTrack(0.05)
+            playMovement("climb", 0.05, math.clamp(speed / 12.0, 0.5, 2.0))
+        } else {
+            playMovement("idle", 0.1, 1.0)
+        }
+    })
+
+    charHumanoid.FreeFalling:Connect(() => {
+        stopMovementTrack(0.05)
+        playMovement("fall", 0.05, 1.0)
+    })
+
+    charHumanoid.Seated:Connect(active => {
+        if (active) {
+            stopMovementTrack(0.05)
+            playMovement("sit", 0.05, 1.0)
+        } else {
+            playMovement("idle", 0.1, 1.0)
+        }
+    })
+
+    charHumanoid.Swimming:Connect(speed => {
+        if (speed > 0) {
+            playMovement("swim", 0.1, math.clamp(speed / 10, 0.5, 2.0))
+        } else {
+            playMovement("idle", 0.1, 1.0)
+        }
+    })
+}
+
+if (player.Character) onCharacterAdded(player.Character)
+
+player.CharacterAdded:Connect(onCharacterAdded)

@@ -1,0 +1,517 @@
+-- Terror radius music: layered chase theme from the nearest killer's
+-- Configuration.ChaseTheme (as a survivor), or the killer's own chase
+-- theme when a victim is close (as a killer).
+
+const Players = game:GetService("Players")
+const TweenService = game:GetService("TweenService")
+const RunService = game:GetService("RunService")
+
+const LocalPlayer = Players.LocalPlayer
+const PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+--// Settings
+const LAYER1_DISTANCE = 100
+const LAYER2_DISTANCE = 75
+const LAYER3_DISTANCE = 50
+const CHASE_DISTANCE = 25
+const CHASE_EXIT_DISTANCE = 80
+
+const FADE_IN_TIME = 0.1
+const FADE_OUT_TIME = 0.2
+const UPDATE_INTERVAL = 0
+
+--// Folders
+const PlayersFolder = workspace:WaitForChild("Players")
+const KillersFolder = PlayersFolder:WaitForChild("Killers")
+
+--// Sound state
+let CurrentSound: Sound | nil = nil
+let CurrentSoundName: string | nil = nil
+let CurrentSoundTween: Tween | nil = nil
+
+const LayerSounds: { [string]: Sound } = {}
+
+let ChaseLockedKiller: Model | nil = nil
+let UpdateAccumulator = 0
+
+const LAYER_NAMES = ["Layer1", "Layer2", "Layer3"]
+
+--// Helpers
+function GetRoot(model: Instance | nil): BasePart | nil {
+    if (not model) return nil
+
+    const root = model:FindFirstChild("HumanoidRootPart")
+    if (root and root:IsA("BasePart")) return root
+
+    if (model:IsA("Model") and model.PrimaryPart) return model.PrimaryPart
+
+    const rootPart = model:FindFirstChild("RootPart")
+    if (rootPart and rootPart:IsA("BasePart")) return rootPart
+
+    return nil
+}
+
+function IsAlive(model: Instance): boolean {
+    if (not GetRoot(model)) return false
+
+    const humanoid = model:FindFirstChildOfClass("Humanoid")
+    if (humanoid and humanoid.Health <= 0) return false
+
+    return true
+}
+
+function GetCharacter(): Model | nil {
+    return LocalPlayer.Character
+}
+
+function IsLocalPlayerKiller(): boolean {
+    const character = GetCharacter()
+    if (not character) return false
+
+    return character.Parent == KillersFolder or character:IsDescendantOf(KillersFolder)
+}
+
+--// Find a killer's ChaseTheme
+function GetChaseTheme(killer: Instance): Instance | nil {
+    return killer:FindFirstChild("Configuration")?:FindFirstChild("ChaseTheme")
+}
+
+function GetSoundTemplate(killer: Instance, soundName: string): Sound | nil {
+    const sound = GetChaseTheme(killer)?:FindFirstChild(soundName)
+    if (sound and sound:IsA("Sound")) return sound
+    return nil
+}
+
+--// Cancel the current tween
+function CancelCurrentTween() {
+    if (CurrentSoundTween) {
+        CurrentSoundTween:Cancel()
+        CurrentSoundTween = nil
+    }
+}
+
+--// Fade out and destroy a chase sound
+function FadeOutSound(sound: Sound | nil) {
+    if (not sound or not sound.Parent) return
+    if (sound:GetAttribute("FadingOut")) return
+
+    sound:SetAttribute("FadingOut", true)
+
+    const tween = TweenService:Create(
+        sound,
+        TweenInfo.new(FADE_OUT_TIME, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
+        { Volume: 0 },
+    )
+
+    tween.Completed:Connect(() => {
+        if (sound.Parent) {
+            sound:Stop()
+            sound:Destroy()
+        }
+    })
+
+    tween:Play()
+}
+
+--// Fade a layer to silence without stopping playback
+function MuteLayer(sound: Sound | nil) {
+    if (not sound or not sound.Parent) return
+
+    TweenService:Create(
+        sound,
+        TweenInfo.new(FADE_OUT_TIME, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
+        { Volume: 0 },
+    ):Play()
+}
+
+--// Persistent layer sounds
+function GetOrCreateLayerSound(killer: Model, soundName: string): Sound | nil {
+    const existing = LayerSounds[soundName]
+
+    if (existing and existing.Parent and existing:GetAttribute("KillerName") == killer:GetFullName()) {
+        return existing
+    }
+
+    if (existing) {
+        existing:Stop()
+        existing:Destroy()
+        LayerSounds[soundName] = nil
+    }
+
+    const template = GetSoundTemplate(killer, soundName)
+    if (not template) {
+        warn("Missing ChaseTheme sound:", soundName, killer:GetFullName())
+        return nil
+    }
+
+    const newSound = template:Clone()
+
+    newSound.Name = "ActiveChaseTheme_" + soundName
+    newSound.Volume = 0
+    newSound.Looped = true
+    newSound:SetAttribute("KillerName", killer:GetFullName())
+    newSound.Parent = PlayerGui
+
+    LayerSounds[soundName] = newSound
+
+    newSound:Play()
+
+    return newSound
+}
+
+function StartAllLayers(killer: Model) {
+    for (const soundName of LAYER_NAMES) {
+        const sound = GetOrCreateLayerSound(killer, soundName)
+
+        if (sound) {
+            if (not sound.IsPlaying) sound:Play()
+
+            -- Keep layers muted until their respective distance is reached.
+            if (soundName ~= CurrentSoundName) sound.Volume = 0
+        }
+    }
+}
+
+--// Play / switch theme
+function PlayTheme(killer: Model, soundName: string) {
+    const isLayer = LAYER_NAMES:includes(soundName)
+
+    if (isLayer) {
+        const layerSound = GetOrCreateLayerSound(killer, soundName)
+        if (not layerSound) return
+
+        if (CurrentSound == layerSound and CurrentSoundName == soundName) return
+
+        CancelCurrentTween()
+
+        if (CurrentSound and CurrentSound ~= layerSound) {
+            if (CurrentSoundName == "Chase") {
+                FadeOutSound(CurrentSound)
+            } else {
+                MuteLayer(CurrentSound)
+            }
+        }
+
+        CurrentSound = layerSound
+        CurrentSoundName = soundName
+
+        if (not layerSound.IsPlaying) layerSound:Play()
+
+        const template = GetSoundTemplate(killer, soundName)
+        const targetVolume = template ? template.Volume : 1
+
+        layerSound.Volume = 0
+
+        const tween = TweenService:Create(
+            layerSound,
+            TweenInfo.new(FADE_IN_TIME, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
+            { Volume: targetVolume },
+        )
+
+        CurrentSoundTween = tween
+        tween:Play()
+
+        return
+    }
+
+    --// Chase
+    if (CurrentSound and CurrentSoundName == soundName and CurrentSound.Parent) return
+
+    const template = GetSoundTemplate(killer, soundName)
+    if (not template) {
+        warn("Missing ChaseTheme sound:", soundName, killer:GetFullName())
+        return
+    }
+
+    CancelCurrentTween()
+
+    const oldSound = CurrentSound
+
+    CurrentSound = nil
+    CurrentSoundName = nil
+
+    if (oldSound) {
+        if (oldSound:GetAttribute("FadingOut")) {
+            -- Already fading
+        } elseif (oldSound.Name:find("ActiveChaseTheme_Chase")) {
+            FadeOutSound(oldSound)
+        } else {
+            MuteLayer(oldSound)
+        }
+    }
+
+    const newSound = template:Clone()
+
+    newSound.Name = "ActiveChaseTheme_" + soundName
+    newSound.Volume = 0
+    newSound.Looped = true
+    newSound.Parent = PlayerGui
+
+    CurrentSound = newSound
+    CurrentSoundName = soundName
+
+    newSound:Play()
+
+    const tween = TweenService:Create(
+        newSound,
+        TweenInfo.new(FADE_IN_TIME, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
+        { Volume: template.Volume },
+    )
+
+    CurrentSoundTween = tween
+    tween:Play()
+}
+
+--// Stop theme
+function StopTheme() {
+    CancelCurrentTween()
+
+    const oldSound = CurrentSound
+
+    CurrentSound = nil
+    CurrentSoundName = nil
+    ChaseLockedKiller = nil
+
+    if (oldSound) {
+        if (oldSound.Name:find("ActiveChaseTheme_Chase")) {
+            FadeOutSound(oldSound)
+        } else {
+            MuteLayer(oldSound)
+        }
+    }
+}
+
+--// Find the nearest killer
+function GetNearestKiller(character: Model): [Model | nil, number] {
+    const characterRoot = GetRoot(character)
+    if (not characterRoot) return [nil, math.huge]
+
+    let nearestKiller: Model | nil = nil
+    let nearestDistance = math.huge
+
+    for (const killer of KillersFolder:GetChildren()) {
+        if (killer:IsA("Model") and IsAlive(killer)) {
+            const killerRoot = GetRoot(killer)
+
+            if (killerRoot) {
+                const distance = (characterRoot.Position - killerRoot.Position).Magnitude
+
+                if (distance < nearestDistance) {
+                    nearestDistance = distance
+                    nearestKiller = killer
+                }
+            }
+        }
+    }
+
+    return [nearestKiller, nearestDistance]
+}
+
+--// Find the nearest victim (players + NPCs)
+function GetNearestVictim(killer: Model): [Model | nil, number] {
+    const killerRoot = GetRoot(killer)
+    if (not killerRoot) return [nil, math.huge]
+
+    let nearestVictim: Model | nil = nil
+    let nearestDistance = math.huge
+
+    --// Check every Model in Workspace
+    for (const model of workspace:GetDescendants()) {
+        if (model:IsA("Model") and model ~= killer and not model:IsDescendantOf(KillersFolder) and IsAlive(model)) {
+            -- Ignore nested character models inside another character
+            let parentModel = model.Parent
+            let isNestedCharacter = false
+
+            while (parentModel and parentModel ~= workspace) {
+                if (parentModel:IsA("Model") and IsAlive(parentModel) and GetRoot(parentModel)) {
+                    isNestedCharacter = true
+                    break
+                }
+                parentModel = parentModel.Parent
+            }
+
+            if (not isNestedCharacter) {
+                const victimRoot = GetRoot(model)
+
+                if (victimRoot) {
+                    const distance = (killerRoot.Position - victimRoot.Position).Magnitude
+
+                    if (distance < nearestDistance) {
+                        nearestDistance = distance
+                        nearestVictim = model
+                    }
+                }
+            }
+        }
+    }
+
+    return [nearestVictim, nearestDistance]
+}
+
+--// Victim perspective
+function UpdateVictimTheme() {
+    const character = GetCharacter()
+
+    if (not character or not IsAlive(character)) {
+        StopTheme()
+        return
+    }
+
+    const locked = ChaseLockedKiller
+    if (locked) {
+        if (not locked.Parent or not locked:IsDescendantOf(KillersFolder) or not IsAlive(locked)) {
+            StopTheme()
+            return
+        }
+
+        const characterRoot = GetRoot(character)
+        const killerRoot = GetRoot(locked)
+
+        if (not characterRoot or not killerRoot) {
+            StopTheme()
+            return
+        }
+
+        const distance = (characterRoot.Position - killerRoot.Position).Magnitude
+
+        if (distance <= CHASE_EXIT_DISTANCE) {
+            PlayTheme(locked, "Chase")
+            return
+        }
+
+        ChaseLockedKiller = nil
+    }
+
+    const [killer, distance] = GetNearestKiller(character)
+
+    if (not killer or distance > LAYER1_DISTANCE) {
+        StopTheme()
+        return
+    }
+
+    -- Start all three layers simultaneously upon entering Layer 1.
+    StartAllLayers(killer)
+
+    if (distance <= CHASE_DISTANCE) {
+        ChaseLockedKiller = killer
+        PlayTheme(killer, "Chase")
+    } elseif (distance <= LAYER3_DISTANCE) {
+        PlayTheme(killer, "Layer3")
+    } elseif (distance <= LAYER2_DISTANCE) {
+        PlayTheme(killer, "Layer2")
+    } else {
+        PlayTheme(killer, "Layer1")
+    }
+}
+
+--// Killer perspective
+function UpdateKillerTheme() {
+    const character = GetCharacter()
+
+    if (not character or not IsAlive(character)) {
+        StopTheme()
+        return
+    }
+
+    if (not IsLocalPlayerKiller()) {
+        StopTheme()
+        return
+    }
+
+    const killerRoot = GetRoot(character)
+    if (not killerRoot) {
+        StopTheme()
+        return
+    }
+
+    -- If Chase is already playing, check for ANY victim within the exit distance.
+    if (CurrentSoundName == "Chase") {
+        let hasNearbyVictim = false
+
+        for (const victim of workspace:GetDescendants()) {
+            if (victim:IsA("Model") and victim ~= character and not victim:IsDescendantOf(KillersFolder) and IsAlive(victim)) {
+                const victimRoot = GetRoot(victim)
+
+                if (victimRoot) {
+                    const distance = (killerRoot.Position - victimRoot.Position).Magnitude
+
+                    if (distance <= CHASE_EXIT_DISTANCE) {
+                        hasNearbyVictim = true
+                        break
+                    }
+                }
+            }
+        }
+
+        if (hasNearbyVictim) {
+            PlayTheme(character, "Chase")
+            return
+        }
+
+        StopTheme()
+        return
+    }
+
+    -- Chase hasn't started yet: only start when a victim enters CHASE_DISTANCE.
+    const [victim, distance] = GetNearestVictim(character)
+
+    if (victim and distance <= CHASE_DISTANCE) {
+        PlayTheme(character, "Chase")
+        return
+    }
+
+    StopTheme()
+}
+
+--// Cleanup
+function CleanupAllSounds() {
+    CancelCurrentTween()
+
+    if (CurrentSound) {
+        CurrentSound:Stop()
+        CurrentSound:Destroy()
+    }
+
+    CurrentSound = nil
+    CurrentSoundName = nil
+    ChaseLockedKiller = nil
+
+    for (const [, sound] of pairs(LayerSounds)) {
+        if (sound.Parent) {
+            sound:Stop()
+            sound:Destroy()
+        }
+    }
+
+    table.clear(LayerSounds)
+
+    for (const sound of PlayerGui:GetChildren()) {
+        if (sound:IsA("Sound") and sound.Name:find("ActiveChaseTheme_")) {
+            sound:Stop()
+            sound:Destroy()
+        }
+    }
+}
+
+--// Main update loop
+RunService.Heartbeat:Connect(deltaTime => {
+    UpdateAccumulator += deltaTime
+
+    if (UpdateAccumulator < UPDATE_INTERVAL) return
+
+    UpdateAccumulator = 0
+
+    if (IsLocalPlayerKiller()) {
+        UpdateKillerTheme()
+    } else {
+        UpdateVictimTheme()
+    }
+})
+
+--// Respawn cleanup
+LocalPlayer.CharacterAdded:Connect(() => CleanupAllSounds())
+
+--// Killer removal cleanup
+KillersFolder.ChildRemoved:Connect(child => {
+    if (child == LocalPlayer.Character) CleanupAllSounds()
+})

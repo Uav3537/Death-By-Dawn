@@ -1,0 +1,276 @@
+-- Builds and places player characters: the player's own avatar in the lobby
+-- (no abilities), the equipped killer / survivor in a round.
+
+import Killers from "../../shared/Data/Killers"
+import Survivors from "../../shared/Data/Survivors"
+import type { CharacterInfo } from "../../shared/Data/Types"
+import { Models, findPath } from "../../shared/Assets"
+import { equipFolderName } from "../../shared/Round"
+import type { Role } from "../../shared/Round"
+
+const Players = game:GetService("Players")
+const StarterPlayer = game:GetService("StarterPlayer")
+
+const PlayersFolder = workspace:WaitForChild("Players")
+const KillersFolder = PlayersFolder:WaitForChild("Killers")
+const SurvivorsFolder = PlayersFolder:WaitForChild("Survivors")
+const LobbyFolder = PlayersFolder:WaitForChild("Spectators")
+const LobbySpawn = workspace:WaitForChild("Map"):WaitForChild("Spawn"):WaitForChild<BasePart>("SpawnLocation")
+
+-- Height above a spawn point's surface the character's pivot is placed at
+const SPAWN_HEIGHT = 3
+
+const random = Random.new()
+
+--==================================================
+-- CHARACTER TEMPLATES
+--==================================================
+
+-- Characters whose model is not simply the Model named after their key
+-- somewhere in Assets.Models.Characters.
+const MODEL_OVERRIDES: { [string]: () => Instance | nil } = {
+    -- The only Voorhees rig that carries the Slash ability marker
+    Voorhees: () => StarterPlayer:FindFirstChild("StarterCharacter"),
+}
+
+const templateCache: { [string]: Model } = {}
+
+function isCharacterModel(instance: Instance | nil): boolean {
+    return instance ~= nil and instance:IsA("Model") and instance:FindFirstChildOfClass("Humanoid") ~= nil
+}
+
+-- Searches Assets.Models.Characters for a Model named `key`, skipping skins.
+function searchModel(key: string): Model | nil {
+    const root = Models:FindFirstChild("Characters")
+    if (not root) return nil
+
+    for (const descendant of root:GetDescendants()) {
+        if (descendant.Name ~= key or not descendant:IsA("Model")) continue
+        if (not descendant:FindFirstChildOfClass("Humanoid")) continue
+
+        const parent = descendant.Parent
+        if (parent and parent.Name:sub(1, 4) == "Skin") continue
+
+        return descendant
+    }
+    return nil
+}
+
+function findTemplate(key: string): Model | nil {
+    const cached = templateCache[key]
+    if (cached and cached.Parent) return cached
+
+    let found: Model | nil = nil
+    const override = MODEL_OVERRIDES[key]
+    if (override) {
+        const instance = override()
+        if (instance and instance:IsA("Model") and isCharacterModel(instance)) found = instance
+    } else {
+        found = searchModel(key)
+    }
+
+    if (found) templateCache[key] = found
+    return found
+}
+
+function roster(role: Role): { [string]: CharacterInfo } {
+    return role == "Killer" ? Killers : Survivors
+}
+
+function starterKey(role: Role): string | nil {
+    for (const [key, info] of pairs(roster(role))) {
+        if (info.Starter) return key
+    }
+    return nil
+}
+
+function equippedKey(player: Player, role: Role): string | nil {
+    const folder = player:FindFirstChild(equipFolderName(role))
+    const value = folder?:GetChildren()[1]
+    return value?.Name
+}
+
+-- The template for the player's equipped character, else the side's starter.
+function templateFor(player: Player, role: Role): Model | nil {
+    const key = equippedKey(player, role)
+    if (key and roster(role)[key]) {
+        const template = findTemplate(key)
+        if (template) return template
+        warn(`No model found for ${role} "${key}"; using the starter instead.`)
+    }
+
+    const starter = starterKey(role)
+    return starter ? findTemplate(starter) : nil
+}
+
+--==================================================
+-- PLACING CHARACTERS
+--==================================================
+
+-- CFrame a character stands at when spawned on `part`.
+function standOn(part: BasePart): CFrame {
+    return part.CFrame * CFrame.new(0, part.Size.Y / 2 + SPAWN_HEIGHT, 0)
+}
+
+-- Makes `model` the player's character at `cframe`, replacing the old one.
+function place(player: Player, model: Model, parent: Instance, cframe: CFrame) {
+    model.Name = player.Name
+
+    for (const descendant of model:GetDescendants()) {
+        if (descendant:IsA("BasePart")) descendant.Anchored = false
+    }
+
+    model:PivotTo(cframe)
+
+    const old = player.Character
+    model.Parent = parent
+    player.Character = model
+
+    if (old and old ~= model) old:Destroy()
+}
+
+-- The player's own avatar as an R6 rig (the game's animations are R6).
+function createAvatar(player: Player): Model | nil {
+    const result = pcall(() => {
+        -- Studio test players have negative ids
+        const description = Players:GetHumanoidDescriptionFromUserIdAsync(math.max(player.UserId, 1))
+        return Players:CreateHumanoidModelFromDescriptionAsync(description, Enum.HumanoidRigType.R6)
+    })
+
+    if (result.success) return result.data
+
+    warn(`Could not build ${player.Name}'s avatar:`, result.error)
+    return nil
+}
+
+-- Puts the player in the lobby as their own avatar.
+export function spawnLobby(player: Player) {
+    let model = createAvatar(player)
+
+    if (not model) {
+        const starter = starterKey("Survivor")
+        model = starter ? findTemplate(starter)?:Clone() : nil
+    }
+
+    -- The player may have left or been put in a round while the avatar loaded
+    if (not model) return
+    if (not player.Parent) {
+        model:Destroy()
+        return
+    }
+
+    -- Lobby characters never have abilities
+    model:FindFirstChild("Abilities")?:Destroy()
+
+    const offset = CFrame.new(random:NextNumber(-4, 4), 0, random:NextNumber(-4, 4))
+    place(player, model, LobbyFolder, standOn(LobbySpawn) * offset)
+}
+
+-- Puts the player in the round as their equipped character of `role`.
+-- Returns false when no character model could be found.
+export function spawnForRound(player: Player, role: Role, cframe: CFrame): boolean {
+    const template = templateFor(player, role)
+    if (not template) {
+        warn(`No ${role} model available for ${player.Name}.`)
+        return false
+    }
+
+    place(player, template:Clone(), role == "Killer" ? KillersFolder : SurvivorsFolder, cframe)
+    return true
+}
+
+--==================================================
+-- SPAWN POINTS
+--==================================================
+
+-- Spawn points a map defines: BaseParts in SpawnPoints/Killers or
+-- SpawnPoints/Survivors.
+function mapSpawnPoints(map: Instance, role: Role): CFrame[] {
+    const folder = findPath(map, "SpawnPoints", role == "Killer" ? "Killers" : "Survivors")
+    const points: CFrame[] = []
+    if (not folder) return points
+
+    for (const descendant of folder:GetDescendants()) {
+        if (descendant:IsA("BasePart")) points:push(standOn(descendant))
+    }
+    return points
+}
+
+-- For maps without spawn points: random spots on the map's floor, found by
+-- casting rays down onto it.
+function groundPoints(map: Instance, count: number): CFrame[] {
+    let min = Vector3.one * math.huge
+    let max = -Vector3.one * math.huge
+    for (const descendant of map:GetDescendants()) {
+        if (descendant:IsA("BasePart")) {
+            min = min:Min(descendant.Position)
+            max = max:Max(descendant.Position)
+        }
+    }
+
+    const points: CFrame[] = []
+    if (min.X > max.X) return points
+
+    const params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Include
+    params.FilterDescendantsInstances = [map]
+
+    const height = max.Y - min.Y + 20
+
+    for (attempt = 1, count * 30) {
+        if (points.length >= count) break
+
+        const origin = Vector3.new(random:NextNumber(min.X, max.X), max.Y + 10, random:NextNumber(min.Z, max.Z))
+        const hit = workspace:Raycast(origin, Vector3.new(0, -height, 0), params)
+
+        if (hit and hit.Normal.Y > 0.7) {
+            points:push(CFrame.new(hit.Position + Vector3.new(0, SPAWN_HEIGHT, 0)))
+        }
+    }
+    return points
+}
+
+function shuffle<T>(list: T[]): T[] {
+    const copy = table.clone(list)
+    for (i = copy.length, 2, -1) {
+        const j = random:NextInteger(1, i)
+        const swap = copy[i]
+        copy[i] = copy[j]
+        copy[j] = swap
+    }
+    return copy
+}
+
+-- One spawn CFrame per survivor and one for the killer. Without map spawn
+-- points the killer gets the floor spot farthest from the survivors.
+export function pickSpawns(map: Instance, survivorCount: number): [CFrame[], CFrame] {
+    let survivorPoints = shuffle(mapSpawnPoints(map, "Survivor"))
+    const killerPoints = shuffle(mapSpawnPoints(map, "Killer"))
+    -- Last resort: the map's pivot (a Folder has none: the lobby spawn)
+    const fallback = map:IsA("PVInstance") ? map:GetPivot() : standOn(LobbySpawn)
+
+    if (survivorPoints.length == 0) survivorPoints = groundPoints(map, math.max(survivorCount, 1))
+
+    const survivors: CFrame[] = []
+    for (i = 1, survivorCount) {
+        const point = survivorPoints.length > 0 ? survivorPoints[(i - 1) % survivorPoints.length + 1] : fallback
+        survivors:push(point)
+    }
+
+    let killer = killerPoints[1]
+    if (not killer) {
+        let bestDistance = -1
+        for (const candidate of groundPoints(map, 12)) {
+            let nearest = math.huge
+            for (const point of survivors) {
+                nearest = math.min(nearest, (point.Position - candidate.Position).Magnitude)
+            }
+            if (nearest > bestDistance) {
+                bestDistance = nearest
+                killer = candidate
+            }
+        }
+    }
+
+    return [survivors, killer ?? fallback]
+}

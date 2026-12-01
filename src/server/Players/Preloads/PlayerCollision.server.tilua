@@ -1,0 +1,45 @@
+-- Survivors don't collide with killers; each side collides with itself.
+
+const PhysicsService = game:GetService("PhysicsService")
+
+const SURVIVOR_GROUP = "Survivors"
+const KILLER_GROUP = "Killers"
+
+function registerGroup(name: string) {
+    pcall(() => PhysicsService:RegisterCollisionGroup(name))
+}
+
+registerGroup(SURVIVOR_GROUP)
+registerGroup(KILLER_GROUP)
+
+-- Collision rules
+PhysicsService:CollisionGroupSetCollidable(SURVIVOR_GROUP, SURVIVOR_GROUP, true)
+PhysicsService:CollisionGroupSetCollidable(SURVIVOR_GROUP, KILLER_GROUP, false)
+PhysicsService:CollisionGroupSetCollidable(KILLER_GROUP, KILLER_GROUP, true)
+
+-- Assign collision groups to character parts
+function setCharacterGroup(character: Instance, group: string) {
+    for (const descendant of character:GetDescendants()) {
+        if (descendant:IsA("BasePart")) descendant.CollisionGroup = group
+    }
+
+    -- Handle newly added parts
+    character.DescendantAdded:Connect(descendant => {
+        if (descendant:IsA("BasePart")) descendant.CollisionGroup = group
+    })
+}
+
+function setupFolder(folder: Instance, group: string) {
+    for (const character of folder:GetChildren()) {
+        if (character:IsA("Model")) setCharacterGroup(character, group)
+    }
+
+    folder.ChildAdded:Connect(character => {
+        if (character:IsA("Model")) setCharacterGroup(character, group)
+    })
+}
+
+const PlayersFolder = workspace:WaitForChild("Players")
+
+setupFolder(PlayersFolder:WaitForChild("Survivors"), SURVIVOR_GROUP)
+setupFolder(PlayersFolder:WaitForChild("Killers"), KILLER_GROUP)

@@ -1,0 +1,53 @@
+-- Routes the clients' "Ability" bridge messages to the ability handlers.
+--
+-- A character can use an ability when it holds a folder named "Abilities"
+-- with a marker of that ability's name (these were RemoteEvents before the
+-- bridge; they are BoolValues now and only say which abilities it has).
+
+import { mount } from "../../Assets/CharacterAssets"
+import { getState, getRole } from "../../../shared/Round"
+
+export type AbilityHandler = (player: Player, character: Model) => void
+
+const handlers: { [string]: AbilityHandler[] } = {}
+
+export function hasAbility(character: Instance, abilityName: string): boolean {
+    for (const descendant of character:GetDescendants()) {
+        if (descendant.Name == "Abilities" and descendant:FindFirstChild(abilityName)) {
+            return true
+        }
+    }
+    return false
+}
+
+-- Registers `handler` for `abilityName`. It runs in its own thread, so it may yield.
+export function onAbility(abilityName: string, handler: AbilityHandler) {
+    let list = handlers[abilityName]
+    if (not list) {
+        list = []
+        handlers[abilityName] = list
+    }
+    list:push(handler)
+}
+
+bridge.onServer("Ability", (player: Player, abilityName: unknown) => {
+    if (typeof abilityName ~= "string") return
+
+    const list = handlers[abilityName]
+    if (not list) return
+
+    -- Abilities only work for players taking part in a running round
+    if (getState() ~= "Playing" or not getRole(player)) return
+
+    -- Only the sender's current character
+    const character = player.Character
+    if (not character) return
+    if (not hasAbility(character, abilityName)) return
+
+    -- Make sure its sounds/animations are in place before the ability reads them
+    mount(character)
+
+    for (const handler of list) {
+        task.spawn(handler, player, character)
+    }
+})

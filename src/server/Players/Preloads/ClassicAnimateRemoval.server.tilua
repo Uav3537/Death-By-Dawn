@@ -1,0 +1,44 @@
+-- Removes Roblox's default "Animate" LocalScript from characters (the game
+-- animates them with its own client script).
+
+const Players = game:GetService("Players")
+
+-- How often to re-check for Animate (prevents Roblox re-inserting it)
+const CHECK_INTERVAL = 0.05
+
+function removeAnimate(character: Instance) {
+    if (not character:IsA("Model")) return
+
+    const animate = character:FindFirstChild("Animate")
+    if (animate and animate:IsA("LocalScript")) animate:Destroy()
+}
+
+-- Watches a character no matter where it is in workspace
+function watchCharacter(character: Model) {
+    removeAnimate(character)
+
+    -- Re-delete if Animate gets re-added
+    task.spawn(() => {
+        while (character.Parent) {
+            removeAnimate(character)
+            task.wait(CHECK_INTERVAL)
+        }
+    })
+}
+
+function setupPlayer(player: Player) {
+    if (player.Character) watchCharacter(player.Character)
+
+    player.CharacterAdded:Connect(character => watchCharacter(character))
+}
+
+for (const player of Players:GetPlayers()) setupPlayer(player)
+
+Players.PlayerAdded:Connect(setupPlayer)
+
+-- Characters moved into any workspace folder still lose Animate
+workspace.DescendantAdded:Connect(descendant => {
+    if (descendant:IsA("Model") and descendant:FindFirstChildOfClass("Humanoid")) {
+        removeAnimate(descendant)
+    }
+})

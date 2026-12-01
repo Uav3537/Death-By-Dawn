@@ -1,0 +1,52 @@
+-- Follows the head with the camera while the HumanoidRootPart is anchored
+-- (finishers, cutscenes), and the humanoid otherwise.
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+const Player = Players.LocalPlayer
+const Camera = workspace.CurrentCamera
+
+let Character: Model | nil = nil
+let Humanoid: Humanoid | nil = nil
+let Head: BasePart | nil = nil
+let HRP: BasePart | nil = nil
+
+let HeadLocked = false
+
+function setupCharacter(character: Model) {
+    Character = character
+    const humanoid = character:WaitForChild<Humanoid>("Humanoid")
+    Humanoid = humanoid
+    Head = character:WaitForChild<BasePart>("Head")
+    HRP = character:WaitForChild<BasePart>("HumanoidRootPart")
+
+    HeadLocked = false
+    if (Camera) {
+        Camera.CameraType = Enum.CameraType.Custom
+        Camera.CameraSubject = humanoid
+    }
+}
+
+Player.CharacterAdded:Connect(setupCharacter)
+
+if (Player.Character) setupCharacter(Player.Character)
+
+RunService.RenderStepped:Connect(() => {
+    if (not Character or not Character.Parent) return
+    if (not HRP or not HRP.Parent) return
+    if (not Camera) return
+
+    if (HRP.Anchored) {
+        if (not HeadLocked) {
+            HeadLocked = true
+            Camera.CameraSubject = Head
+        }
+    } else {
+        if (HeadLocked) {
+            HeadLocked = false
+            Camera.CameraType = Enum.CameraType.Custom
+            Camera.CameraSubject = Humanoid
+        }
+    }
+})

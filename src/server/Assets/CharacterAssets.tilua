@@ -1,0 +1,62 @@
+-- Mounts the sounds and animations kept in ReplicatedStorage.Assets back into
+-- the models they were pulled out of (tools/restructure-assets.luau).
+--
+-- A model tagged with the "AssetKey" attribute gets a copy of
+--   Assets.Sounds.Characters.<AssetKey>/...      and
+--   Assets.Animations.Characters.<AssetKey>/...
+-- placed at the same relative paths, so code that reads `character.Head.kill1`
+-- or `Configuration.Animations.Slash` works exactly as before.
+
+import { Sounds, Animations } from "../../shared/Assets"
+
+const KEY_ATTRIBUTE = "AssetKey"
+const MOUNTED_ATTRIBUTE = "AssetsMounted"
+
+const CharacterSounds = Sounds:WaitForChild("Characters")
+const CharacterAnimations = Animations:WaitForChild("Characters")
+
+-- Copies `source`'s tree into `target`: folders are path segments, matched by
+-- name (created when missing), everything else is an asset and is cloned.
+function copyInto(source: Instance, target: Instance) {
+    for (const item of source:GetChildren()) {
+        if (item:IsA("Folder")) {
+            let destination = target:FindFirstChild(item.Name)
+            if (not destination) {
+                const folder = Instance.new("Folder")
+                folder.Name = item.Name
+                folder.Parent = target
+                destination = folder
+            }
+            copyInto(item, destination)
+        } else {
+            const copy = item:Clone()
+            copy.Parent = target
+        }
+    }
+}
+
+function mountOne(instance: Instance) {
+    const key = instance:GetAttribute(KEY_ATTRIBUTE)
+    if (typeof key ~= "string") return
+    if (instance:GetAttribute(MOUNTED_ATTRIBUTE) == true) return
+
+    instance:SetAttribute(MOUNTED_ATTRIBUTE, true)
+
+    const sounds = CharacterSounds:FindFirstChild(key)
+    if (sounds) copyInto(sounds, instance)
+
+    const animations = CharacterAnimations:FindFirstChild(key)
+    if (animations) copyInto(animations, instance)
+}
+
+-- Mounts `root` and every tagged model inside it. Safe to call repeatedly.
+export function mount(root: Instance) {
+    mountOne(root)
+    for (const descendant of root:GetDescendants()) {
+        mountOne(descendant)
+    }
+}
+
+export function isTagged(instance: Instance): boolean {
+    return instance:GetAttribute(KEY_ATTRIBUTE) ~= nil
+}

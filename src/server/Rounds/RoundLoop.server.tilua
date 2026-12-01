@@ -1,0 +1,216 @@
+-- The game loop: a 60 second intermission in the lobby, then a round on a
+-- random map (one killer, everyone else survivors), then back to the lobby.
+--
+-- The killer is the player with the most Malice (ties broken at random);
+-- their Malice resets and every survivor gains one.
+-- Survivors win when the timer runs out (dawn) or the killer is gone; the
+-- killer wins when no survivor is left alive.
+
+import { spawnLobby, spawnForRound, pickSpawns } from "./Spawner"
+import {
+    RoundValues, TimeLeft, Intermission, getRole,
+    ROLE_ATTRIBUTE, STATE_ATTRIBUTE, RESULT_ATTRIBUTE,
+} from "../../shared/Round"
+import type { Role, RoundState } from "../../shared/Round"
+import { Maps } from "../../shared/Assets"
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+const INTERMISSION_DURATION = 60
+const ROUND_DURATION = 180
+-- How long the result is shown before everyone returns to the lobby
+const END_DURATION = 6
+-- Delay between a death and the return to the lobby
+const RESPAWN_DELAY = 3
+-- Studio play tests may run a round alone (as the killer)
+const MIN_PLAYERS = RunService:IsStudio() ? 1 : 2
+
+const MapParent = workspace:WaitForChild("Map")
+
+const random = Random.new()
+
+-- Characters are spawned by this script only
+Players.CharacterAutoLoads = false
+
+--==================================================
+-- STATE
+--==================================================
+
+function setState(state: RoundState) {
+    RoundValues:SetAttribute(STATE_ATTRIBUTE, state)
+}
+
+function setRole(player: Player, role: Role | nil) {
+    player:SetAttribute(ROLE_ATTRIBUTE, role)
+}
+
+function playersWithRole(role: Role): Player[] {
+    return Players:GetPlayers():filter(player => getRole(player) == role)
+}
+
+--==================================================
+-- PLAYERS
+--==================================================
+
+-- A dead player leaves the round and goes back to the lobby.
+function watchCharacter(player: Player, character: Model) {
+    const humanoid = character:WaitForChild<Humanoid>("Humanoid", 10)
+    if (not humanoid) return
+
+    humanoid.Died:Once(() => {
+        if (player.Character ~= character) return
+        setRole(player, nil)
+
+        task.delay(RESPAWN_DELAY, () => {
+            if (player.Parent and player.Character == character) spawnLobby(player)
+        })
+    })
+}
+
+function setupPlayer(player: Player) {
+    player.CharacterAdded:Connect(character => watchCharacter(player, character))
+    setRole(player, nil)
+    spawnLobby(player)
+}
+
+Players.PlayerAdded:Connect(setupPlayer)
+for (const player of Players:GetPlayers()) task.spawn(setupPlayer, player)
+
+Players.PlayerRemoving:Connect(player => {
+    setRole(player, nil)
+    player.Character?:Destroy()
+})
+
+--==================================================
+-- KILLER SELECTION
+--==================================================
+
+function maliceOf(player: Player): IntValue | nil {
+    const malice = player:FindFirstChild("leaderstats")?:FindFirstChild("Malice")
+    return malice and malice:IsA("IntValue") ? malice : nil
+}
+
+function pickKiller(players: Player[]): Player {
+    let best = players[1]
+    let bestMalice = -1
+    let ties = 0
+
+    for (const player of players) {
+        const malice = maliceOf(player)?.Value ?? 0
+        if (malice > bestMalice) {
+            best = player
+            bestMalice = malice
+            ties = 1
+        } elseif (malice == bestMalice) {
+            -- Reservoir pick: each tied player is equally likely
+            ties += 1
+            if (random:NextInteger(1, ties) == 1) best = player
+        }
+    }
+    return best
+}
+
+--==================================================
+-- ROUND
+--==================================================
+
+function pickMap(): Instance | nil {
+    const maps = Maps:GetChildren()
+    if (maps.length == 0) return nil
+    return maps[random:NextInteger(1, maps.length)]
+}
+
+function formatResult(killerWon: boolean): string {
+    return killerWon ? "The killer wins" : "The survivors made it to dawn"
+}
+
+function runRound(players: Player[]) {
+    const template = pickMap()
+    if (not template) {
+        warn("No maps in Assets.Maps; skipping the round.")
+        return
+    }
+
+    const map = template:Clone()
+    map.Name = "RoundMap"
+    map.Parent = MapParent
+
+    const killer = pickKiller(players)
+    const survivors = players:filter(player => player ~= killer)
+    const [survivorSpawns, killerSpawn] = pickSpawns(map, survivors.length)
+
+    RoundValues:SetAttribute(RESULT_ATTRIBUTE, nil)
+    TimeLeft.Value = ROUND_DURATION
+    setState("Playing")
+
+    if (spawnForRound(killer, "Killer", killerSpawn)) setRole(killer, "Killer")
+    for (const [index, survivor] of ipairs(survivors)) {
+        if (spawnForRound(survivor, "Survivor", survivorSpawns[index])) setRole(survivor, "Survivor")
+    }
+
+    -- Malice: the killer starts over, survivors move up the queue
+    const killerMalice = maliceOf(killer)
+    if (killerMalice) killerMalice.Value = 0
+    for (const survivor of survivors) {
+        const malice = maliceOf(survivor)
+        if (malice) malice.Value += 1
+    }
+
+    const startedWithSurvivors = playersWithRole("Survivor").length > 0
+    let killerWon = false
+
+    while (true) {
+        task.wait(1)
+        TimeLeft.Value = math.max(TimeLeft.Value - 1, 0)
+
+        if (playersWithRole("Killer").length == 0) break
+        if (startedWithSurvivors and playersWithRole("Survivor").length == 0) {
+            killerWon = true
+            break
+        }
+        if (TimeLeft.Value <= 0) break
+    }
+
+    RoundValues:SetAttribute(RESULT_ATTRIBUTE, formatResult(killerWon))
+    setState("Ending")
+    task.wait(END_DURATION)
+
+    -- Everyone still in the round goes back to the lobby
+    for (const player of Players:GetPlayers()) {
+        if (getRole(player)) {
+            setRole(player, nil)
+            task.spawn(spawnLobby, player)
+        }
+    }
+
+    map:Destroy()
+}
+
+--==================================================
+-- LOOP
+--==================================================
+
+function runIntermission() {
+    let remaining = INTERMISSION_DURATION
+    Intermission.Value = remaining
+
+    while (remaining > 0) {
+        if (Players:GetPlayers().length < MIN_PLAYERS) {
+            setState("Waiting")
+            remaining = INTERMISSION_DURATION
+        } else {
+            setState("Intermission")
+            remaining -= 1
+        }
+        Intermission.Value = remaining
+        task.wait(1)
+    }
+}
+
+while (true) {
+    runIntermission()
+
+    const players = Players:GetPlayers()
+    if (players.length >= MIN_PLAYERS) runRound(players)
+}

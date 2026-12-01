@@ -1,0 +1,53 @@
+-- Collects cleanup tasks (connections, functions, threads, objects with
+-- Destroy) and runs them all at once.
+
+export type MaidTask = RBXScriptConnection | (() => void) | thread | { Destroy: (self: any) => void }
+
+export default class Maid {
+    private tasks: { [number]: MaidTask } = {}
+    private nextId = 1
+
+    constructor() {}
+
+    function giveTask(job: MaidTask): number {
+        const id = this.nextId
+        this.nextId += 1
+        this.tasks[id] = job
+        return id
+    }
+
+    function doCleaning() {
+        const tasks = this.tasks
+
+        -- Disconnect connections first, so no event fires during cleanup
+        for (const [index, job] of pairs(tasks)) {
+            if (typeof job == "RBXScriptConnection") {
+                tasks[index] = nil
+                job:Disconnect()
+            }
+        }
+
+        let entry = next(tasks)
+        while (entry) {
+            const index = entry[1] as number
+            const job = entry[2] as MaidTask
+            tasks[index] = nil
+
+            if (typeof job == "function") {
+                job()
+            } elseif (typeof job == "thread") {
+                task.cancel(job)
+            } elseif (typeof job == "RBXScriptConnection") {
+                job:Disconnect()
+            } else {
+                job:Destroy()
+            }
+
+            entry = next(tasks)
+        }
+    }
+
+    function destroy() {
+        this:doCleaning()
+    }
+}

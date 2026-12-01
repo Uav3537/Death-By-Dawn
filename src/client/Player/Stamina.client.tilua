@@ -1,0 +1,104 @@
+-- Sprinting: hold Shift while moving for more speed and a wider FOV.
+
+const Players = game:GetService("Players")
+const UserInputService = game:GetService("UserInputService")
+const TweenService = game:GetService("TweenService")
+const RunService = game:GetService("RunService")
+
+const player = Players.LocalPlayer
+const camera = workspace.CurrentCamera
+
+--// SETTINGS
+const NORMAL_WALKSPEED = 11
+const SHIFT_WALKSPEED = 26
+const NORMAL_FOV = 80
+const SHIFT_FOV = NORMAL_FOV + 10
+
+const TWEEN_TIME = 0.6
+
+const tweenInfo = TweenInfo.new(TWEEN_TIME, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+
+let humanoid: Humanoid | nil = nil
+
+let shiftHeld = false
+let active = false
+
+let speedTween: Tween | nil = nil
+let fovTween: Tween | nil = nil
+
+function setupCharacter(char: Model) {
+    const charHumanoid = char:WaitForChild<Humanoid>("Humanoid")
+    humanoid = charHumanoid
+
+    charHumanoid.WalkSpeed = NORMAL_WALKSPEED
+    if (camera) camera.FieldOfView = NORMAL_FOV
+}
+
+if (player.Character) setupCharacter(player.Character)
+
+player.CharacterAdded:Connect(setupCharacter)
+
+function tweenTo(walkSpeed: number, fov: number) {
+    if (not humanoid) return
+
+    speedTween?:Cancel()
+    fovTween?:Cancel()
+
+    const nextSpeedTween = TweenService:Create(humanoid, tweenInfo, { WalkSpeed: walkSpeed })
+    speedTween = nextSpeedTween
+    nextSpeedTween:Play()
+
+    if (camera) {
+        const nextFovTween = TweenService:Create(camera, tweenInfo, { FieldOfView: fov })
+        fovTween = nextFovTween
+        nextFovTween:Play()
+    }
+}
+
+function tweenToNormal() {
+    if (not humanoid) return
+    active = false
+    tweenTo(NORMAL_WALKSPEED, NORMAL_FOV)
+}
+
+function tweenToShift() {
+    if (not humanoid) return
+    active = true
+    tweenTo(SHIFT_WALKSPEED, SHIFT_FOV)
+}
+
+function update() {
+    if (not humanoid) return
+
+    const isMoving = humanoid.MoveDirection.Magnitude > 0
+
+    if (shiftHeld and isMoving) {
+        if (not active) tweenToShift()
+    } else {
+        if (active) tweenToNormal()
+    }
+}
+
+function isShift(input: InputObject): boolean {
+    return input.KeyCode == Enum.KeyCode.LeftShift or input.KeyCode == Enum.KeyCode.RightShift
+}
+
+UserInputService.InputBegan:Connect((input, gameProcessed) => {
+    if (gameProcessed) return
+
+    if (isShift(input)) {
+        shiftHeld = true
+        update()
+    }
+})
+
+UserInputService.InputEnded:Connect(input => {
+    if (isShift(input)) {
+        shiftHeld = false
+        update()
+    }
+})
+
+RunService.RenderStepped:Connect(() => {
+    if (humanoid) update()
+})

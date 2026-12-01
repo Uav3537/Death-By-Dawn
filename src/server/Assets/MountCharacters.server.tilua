@@ -1,0 +1,10 @@
+-- Mounts assets into every tagged model that is in, or later enters, Workspace
+-- (player characters, NPCs, clones made by abilities, respawned dummies).
+
+import { mount, isTagged } from "./CharacterAssets"
+
+mount(workspace)
+
+workspace.DescendantAdded:Connect(descendant => {
+    if (isTagged(descendant)) mount(descendant)
+})

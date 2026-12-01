@@ -1,0 +1,25 @@
+-- Removes Roblox's default "Running" sounds (the game plays its own footsteps).
+
+const Players = game:GetService("Players")
+
+const player = Players.LocalPlayer
+
+function isRunningSound(instance: Instance): boolean {
+    return instance:IsA("Sound") and instance.Name == "Running"
+}
+
+function setupCharacter(character: Model) {
+    -- Remove existing Running sounds
+    for (const descendant of character:GetDescendants()) {
+        if (isRunningSound(descendant)) descendant:Destroy()
+    }
+
+    -- Remove newly created Running sounds
+    character.DescendantAdded:Connect(descendant => {
+        if (isRunningSound(descendant)) descendant:Destroy()
+    })
+}
+
+player.CharacterAdded:Connect(setupCharacter)
+
+if (player.Character) task.spawn(setupCharacter, player.Character)

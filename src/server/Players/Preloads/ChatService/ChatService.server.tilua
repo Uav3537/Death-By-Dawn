@@ -1,0 +1,18 @@
+-- Forwards what each player says as their character's dialogue.
+
+import { emit } from "../../Dialogue"
+
+const Players = game:GetService("Players")
+
+function hookPlayer(player: Player) {
+    player.Chatted:Connect(message => {
+        const character = player.Character
+        if (not character) return
+
+        emit(character, message)
+    })
+}
+
+for (const player of Players:GetPlayers()) hookPlayer(player)
+
+Players.PlayerAdded:Connect(player => hookPlayer(player))

@@ -1,0 +1,539 @@
+-- The melee attack shared by Voorhees' Slash, Aooni's Attack and
+-- SheetMusicBoss' Punch: a short windup, a burst of frozen hitboxes in front
+-- of the attacker, damage on the first survivor hit, and a finisher when the
+-- hit would kill.
+
+import { onAbility } from "./AbilityService"
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const Debris = game:GetService("Debris")
+
+export type MeleeConfig = {
+    -- Name of the ability marker / bridge message
+    ability: string,
+    -- Animation in Configuration.Animations played on use
+    animation: string,
+    -- Sound in the attacker's HumanoidRootPart played on a hit
+    hitSound: string,
+    -- Backup sounds, used when the attacker's HumanoidRootPart lacks one
+    backupSounds: Instance | nil,
+
+    hitboxAmount: number,
+    hitboxSize: Vector3,
+    -- Position relative to the attacker's HumanoidRootPart
+    hitboxOffset: CFrame,
+    windupDuration: number,
+    damage: number,
+    -- Velocity given to the victim's HumanoidRootPart after the finisher
+    finisherFling: Vector3,
+}
+
+-- How long each hitbox exists
+const HITBOX_LIFETIME = 1
+-- How quickly hitboxes spawn after one another (0 = immediately)
+const HITBOX_SPAWN_DELAY = 0
+-- Time window in which a hitbox can cancel the remaining spawns
+const HIT_WINDOW = 0.1
+-- Enable or disable the windup before hitboxes spawn
+const WINDUP_ENABLED = true
+
+-- Ping compensation
+const PING_OFFSET_BASE = 4.5
+const PING_OFFSET_MULTIPLIER = 12
+const MAX_PING = 1.3
+
+type HitboxData = {
+    Part: Part,
+    SpawnTime: number,
+    Hit: boolean,
+    Destroyed: boolean,
+    Connections: RBXScriptConnection[],
+}
+
+type SlashData = {
+    Cancelled: boolean,
+    Hitboxes: HitboxData[],
+    Victims: { [Instance]: boolean },
+    AttackTrack?: AnimationTrack,
+    SlashHitSound?: Sound,
+}
+
+function getAnimator(humanoid: Humanoid): Animator {
+    let animator = humanoid:FindFirstChildOfClass("Animator")
+    if (not animator) {
+        const created = Instance.new("Animator")
+        created.Parent = humanoid
+        animator = created
+    }
+    return animator
+}
+
+export function createMeleeAbility(config: MeleeConfig) {
+    const activeSlashes: { [Player]: SlashData } = {}
+
+    --==================================================
+    -- SOUND EFFECTS
+    --==================================================
+
+    -- Clones and plays a sound so the original Sound object stays in place.
+    function playSound(soundTemplate: Instance | nil, parent: Instance | nil): Sound | nil {
+        if (not soundTemplate or not soundTemplate:IsA("Sound") or not parent) return nil
+
+        const sound = soundTemplate:Clone()
+        sound.Parent = parent
+        sound:Play()
+
+        -- Allow the sound to finish, then clean up the clone.
+        Debris:AddItem(sound, math.max(sound.TimeLength, 5) + 1)
+
+        return sound
+    }
+
+    -- Prefer the attacker's HumanoidRootPart sound, else the backup one.
+    function playRootSound(rootPart: BasePart | nil, soundName: string): Sound | nil {
+        if (not rootPart) return nil
+
+        let soundTemplate = rootPart:FindFirstChild(soundName)
+
+        if (not soundTemplate or not soundTemplate:IsA("Sound")) {
+            soundTemplate = config.backupSounds?:FindFirstChild(soundName)
+        }
+
+        if (soundTemplate and soundTemplate:IsA("Sound")) {
+            return playSound(soundTemplate, rootPart)
+        }
+
+        return nil
+    }
+
+    -- Finisher has no backup sound: it only plays if the attacker has one.
+    function playFinisherSound(attackerRoot: BasePart, victimRoot: BasePart) {
+        const soundTemplate = attackerRoot:FindFirstChild("Finisher")
+        if (soundTemplate and soundTemplate:IsA("Sound")) {
+            playSound(soundTemplate, victimRoot)
+        }
+    }
+
+    --==================================================
+    -- FINISHER
+    --==================================================
+
+    function playFinisher(attackerCharacter: Model, victimCharacter: Model, slashData: SlashData): boolean {
+        const attackerHumanoid = attackerCharacter:FindFirstChildOfClass("Humanoid")
+        const victimHumanoid = victimCharacter:FindFirstChildOfClass("Humanoid")
+        const attackerRoot = attackerCharacter:FindFirstChild<BasePart>("HumanoidRootPart")
+        const victimRoot = victimCharacter:FindFirstChild<BasePart>("HumanoidRootPart")
+
+        if (not attackerHumanoid or not victimHumanoid or not attackerRoot or not victimRoot) {
+            return false
+        }
+
+        -- Stop the normal attack animation
+        if (slashData.AttackTrack) {
+            slashData.AttackTrack:Stop(0.1)
+            slashData.AttackTrack = nil
+        }
+
+        -- Stop the hit sound if it is currently playing
+        if (slashData.SlashHitSound) {
+            slashData.SlashHitSound:Stop()
+            slashData.SlashHitSound:Destroy()
+            slashData.SlashHitSound = nil
+        }
+
+        playFinisherSound(attackerRoot, victimRoot)
+
+        -- Animations
+        const configuration = attackerCharacter:FindFirstChild("Configuration")
+        const animations = configuration?:FindFirstChild("Animations")
+
+        const attackerAnimation = animations?:FindFirstChild("FinisherAttacker")
+        const victimAnimation = animations?:FindFirstChild("FinisherVictim")
+
+        if (not attackerAnimation or not attackerAnimation:IsA("Animation")
+            or not victimAnimation or not victimAnimation:IsA("Animation")) {
+            warn("Finisher animations are missing.")
+            return false
+        }
+
+        const loaded = pcall(() => {
+            return [
+                getAnimator(attackerHumanoid):LoadAnimation(attackerAnimation),
+                getAnimator(victimHumanoid):LoadAnimation(victimAnimation),
+            ]
+        })
+
+        if (not loaded.success) {
+            warn("Failed to load finisher animations:", loaded.error)
+            return false
+        }
+
+        const [attackerTrack, victimTrack] = loaded.data
+
+        -- SERVER OWNERSHIP
+        pcall(() => {
+            if (not attackerRoot.Anchored) attackerRoot:SetNetworkOwner(nil)
+            if (not victimRoot.Anchored) victimRoot:SetNetworkOwner(nil)
+        })
+
+        -- ANCHOR ATTACKER
+        attackerRoot.AssemblyLinearVelocity = Vector3.zero
+        attackerRoot.AssemblyAngularVelocity = Vector3.zero
+        attackerRoot.Anchored = true
+
+        const attackerCFrame = attackerRoot.CFrame
+
+        -- POSITION VICTIM
+        const victimPosition = (attackerCFrame * CFrame.new(0, 0, -5)).Position
+
+        const victimCFrame = CFrame.lookAt(
+            victimPosition,
+            Vector3.new(attackerCFrame.Position.X, victimPosition.Y, attackerCFrame.Position.Z),
+        )
+
+        victimHumanoid.AutoRotate = false
+        victimRoot.Anchored = true
+
+        victimRoot.AssemblyLinearVelocity = Vector3.zero
+        victimRoot.AssemblyAngularVelocity = Vector3.zero
+
+        victimRoot.CFrame = victimCFrame
+
+        -- WELD ATTACKER AND VICTIM
+        const finisherWeld = Instance.new("Weld")
+        finisherWeld.Name = "FinisherWeld"
+        finisherWeld.Part0 = attackerRoot
+        finisherWeld.Part1 = victimRoot
+
+        finisherWeld.C0 = attackerRoot.CFrame:ToObjectSpace(victimRoot.CFrame)
+        finisherWeld.C1 = CFrame.identity
+
+        finisherWeld.Parent = attackerRoot
+
+        victimRoot.Anchored = false
+
+        -- PLAY FINISHER ANIMATIONS
+        attackerTrack:Play(0)
+        victimTrack:Play(0)
+
+        -- ATTACKER CLEANUP
+        task.spawn(() => {
+            let length = attackerTrack.Length
+            while (length <= 0) {
+                task.wait()
+                length = attackerTrack.Length
+            }
+
+            task.wait(length)
+
+            if (finisherWeld.Parent) finisherWeld:Destroy()
+
+            if (attackerRoot.Parent) {
+                attackerRoot.Anchored = false
+                pcall(() => attackerRoot:SetNetworkOwnershipAuto())
+            }
+        })
+
+        -- VICTIM CLEANUP
+        task.spawn(() => {
+            let length = victimTrack.Length
+            while (length <= 0) {
+                task.wait()
+                length = victimTrack.Length
+            }
+
+            task.wait(length)
+
+            if (finisherWeld.Parent) finisherWeld:Destroy()
+
+            if (victimRoot.Parent) {
+                victimRoot.Anchored = false
+                pcall(() => victimRoot:SetNetworkOwnershipAuto())
+            }
+
+            if (victimHumanoid.Parent) {
+                victimHumanoid.AutoRotate = true
+                victimHumanoid.Health = 0
+            }
+
+            -- FLING VICTIM AFTER DEATH
+            if (victimRoot.Parent) {
+                victimRoot.AssemblyLinearVelocity = config.finisherFling
+            }
+        })
+
+        return true
+    }
+
+    --==================================================
+    -- HITBOX CREATION
+    --==================================================
+
+    function createHitbox(player: Player, character: Model, rootPart: BasePart, hitboxIndex: number, slashData: SlashData): HitboxData | nil {
+        if (not character.Parent) return nil
+
+        const hitbox = Instance.new("Part")
+
+        hitbox.Name = "SlashHitbox_" + hitboxIndex
+        hitbox.Size = config.hitboxSize
+
+        hitbox.Color = Color3.fromRGB(255, 0, 0)
+        hitbox.Material = Enum.Material.ForceField
+
+        hitbox.Transparency = 0.5
+
+        hitbox.Anchored = true
+        hitbox.CanCollide = false
+        hitbox.CanTouch = true
+        hitbox.CanQuery = false
+
+        hitbox.Massless = true
+        hitbox.CastShadow = false
+
+        hitbox.Parent = workspace
+
+        const hitboxData: HitboxData = {
+            Part: hitbox,
+            SpawnTime: os.clock(),
+            Hit: false,
+            Destroyed: false,
+            Connections: [],
+        }
+
+        slashData.Hitboxes:push(hitboxData)
+
+        -- Calculate the hitbox's spawn CFrame ONCE; it stays frozen after this.
+        function calculateSpawnCFrame(): CFrame {
+            -- Base position relative to the player's HRP
+            let baseCFrame = rootPart.CFrame * config.hitboxOffset
+
+            -- The player's current network ping
+            let ping = 0
+            const result = pcall(() => player:GetNetworkPing())
+            if (result.success) {
+                ping = math.clamp(result.data, 0, MAX_PING)
+            }
+
+            -- Ping compensation
+            let pingOffset = PING_OFFSET_BASE - PING_OFFSET_MULTIPLIER * ping
+            pingOffset = math.max(pingOffset, 0.1)
+
+            -- Current velocity in HRP object space
+            const velocityOffset = rootPart.CFrame:VectorToObjectSpace(rootPart.AssemblyLinearVelocity)
+
+            -- Movement compensation
+            if (rootPart.AssemblyLinearVelocity.Magnitude > 0.1) {
+                baseCFrame *= CFrame.new(velocityOffset / pingOffset)
+            }
+
+            return baseCFrame
+        }
+
+        hitbox.CFrame = calculateSpawnCFrame()
+
+        --==================================================
+        -- HIT DETECTION
+        --==================================================
+
+        const survivorsFolder = workspace:WaitForChild("Players"):WaitForChild("Survivors")
+
+        const overlapParams = OverlapParams.new()
+        overlapParams.FilterType = Enum.RaycastFilterType.Include
+        overlapParams.FilterDescendantsInstances = [survivorsFolder]
+
+        -- Check for overlapping victims during the damage window
+        task.spawn(() => {
+            while (not hitboxData.Destroyed
+                and not hitboxData.Hit
+                and not slashData.Cancelled
+                and os.clock() - hitboxData.SpawnTime < HIT_WINDOW) {
+
+                const overlappingParts = workspace:GetPartsInPart(hitbox, overlapParams)
+
+                for (const touchedPart of overlappingParts) {
+                    -- Stop if this slash already hit something
+                    if (slashData.Cancelled) break
+
+                    -- Find the victim character
+                    const victimCharacter = touchedPart:FindFirstAncestorOfClass("Model")
+                    if (not victimCharacter) continue
+
+                    -- Ignore the attacker
+                    if (victimCharacter == character) continue
+
+                    -- Only allow characters inside Survivors
+                    if (not victimCharacter:IsDescendantOf(survivorsFolder)) continue
+
+                    const victimHumanoid = victimCharacter:FindFirstChildOfClass("Humanoid")
+                    if (not victimHumanoid) continue
+
+                    -- Ignore dead victims
+                    if (victimHumanoid.Health <= 0) continue
+
+                    -- Prevent hitting the same victim multiple times
+                    if (slashData.Victims[victimCharacter]) continue
+
+                    -- Confirm successful hit
+                    hitboxData.Hit = true
+                    slashData.Victims[victimCharacter] = true
+
+                    -- Play the hit sound from the attacker's HRP, or the backup.
+                    slashData.SlashHitSound = playRootSound(rootPart, config.hitSound)
+
+                    -- Cancel all remaining hitbox spawns
+                    slashData.Cancelled = true
+
+                    -- Turn hitbox green
+                    hitbox.Color = Color3.fromRGB(0, 255, 0)
+
+                    -- If this hit would defeat the victim, perform a finisher instead.
+                    if (victimHumanoid.Health <= config.damage) {
+                        const finisherStarted = playFinisher(character, victimCharacter, slashData)
+
+                        -- If the finisher cannot be started (e.g. missing animations),
+                        -- fall back to the normal damage behavior.
+                        if (not finisherStarted) {
+                            victimHumanoid:TakeDamage(config.damage)
+                        }
+                    } else {
+                        victimHumanoid:TakeDamage(config.damage)
+                    }
+
+                    -- Stop checking this hitbox
+                    break
+                }
+
+                -- Check again on the next frame
+                RunService.Heartbeat:Wait()
+            }
+        })
+
+        --==================================================
+        -- HITBOX LIFETIME
+        --==================================================
+
+        task.delay(HITBOX_LIFETIME, () => {
+            if (hitboxData.Destroyed) return
+
+            hitboxData.Destroyed = true
+
+            for (const connection of hitboxData.Connections) {
+                if (connection.Connected) connection:Disconnect()
+            }
+
+            if (hitbox.Parent) hitbox:Destroy()
+        })
+
+        return hitboxData
+    }
+
+    --==================================================
+    -- PLAY ATTACK ANIMATION
+    --==================================================
+
+    function playAttackAnimation(character: Model): AnimationTrack | nil {
+        const configuration = character:FindFirstChild("Configuration")
+        if (not configuration) return nil
+
+        const animations = configuration:FindFirstChild("Animations")
+        if (not animations) return nil
+
+        const attackAnimation = animations:FindFirstChild(config.animation)
+        if (not attackAnimation) return nil
+        if (not attackAnimation:IsA("Animation")) return nil
+
+        const humanoid = character:FindFirstChildOfClass("Humanoid")
+        if (not humanoid) return nil
+
+        const animator = getAnimator(humanoid)
+
+        const loaded = pcall(() => animator:LoadAnimation(attackAnimation))
+
+        if (not loaded.success) {
+            warn(`Failed to load ${config.animation} animation:`, loaded.error)
+            return nil
+        }
+
+        loaded.data:Play(0)
+
+        return loaded.data
+    }
+
+    --==================================================
+    -- HANDLE ABILITY
+    --==================================================
+
+    function handleAttack(player: Player, character: Model) {
+        -- Prevent overlapping attacks
+        if (activeSlashes[player]) return
+
+        const rootPart = character:FindFirstChild<BasePart>("HumanoidRootPart")
+        if (not rootPart) return
+
+        const humanoid = character:FindFirstChildOfClass("Humanoid")
+        if (not humanoid or humanoid.Health <= 0) return
+
+        const slashData: SlashData = {
+            Cancelled: false,
+            Hitboxes: [],
+            Victims: {},
+        }
+
+        activeSlashes[player] = slashData
+
+        -- Play Swing immediately when the ability is activated.
+        playRootSound(rootPart, "Swing")
+
+        -- Animation begins immediately when the ability is activated
+        playAttackAnimation(character)
+
+        -- WINDUP
+        if (WINDUP_ENABLED and config.windupDuration > 0) {
+            task.wait(config.windupDuration)
+        }
+
+        -- SPAWN HITBOXES
+        task.spawn(() => {
+            for (hitboxIndex = 1, config.hitboxAmount) {
+                -- Stop if a previous hitbox successfully hit a victim
+                if (slashData.Cancelled) break
+
+                -- Stop if the character is no longer valid
+                if (not character.Parent) break
+                if (not rootPart.Parent) break
+                if (humanoid.Health <= 0) break
+
+                const hitboxData = createHitbox(player, character, rootPart, hitboxIndex, slashData)
+                if (not hitboxData) break
+
+                -- Wait for this hitbox's damage window to finish
+                task.wait()
+
+                -- A hit means no more hitboxes
+                if (slashData.Cancelled) break
+
+                if (HITBOX_SPAWN_DELAY > 0) task.wait(HITBOX_SPAWN_DELAY)
+            }
+
+            -- Allow another attack after spawning finishes
+            activeSlashes[player] = nil
+        })
+    }
+
+    onAbility(config.ability, handleAttack)
+
+    -- Clear any old attack state on respawn, and when the player leaves
+    function setupPlayer(player: Player) {
+        player.CharacterAdded:Connect(() => {
+            activeSlashes[player] = nil
+        })
+    }
+
+    for (const player of Players:GetPlayers()) setupPlayer(player)
+    Players.PlayerAdded:Connect(setupPlayer)
+
+    Players.PlayerRemoving:Connect(player => {
+        activeSlashes[player] = nil
+    })
+}

@@ -1,0 +1,20 @@
+-- What a character says (replaces the per-character "Dialogue" BindableEvent).
+-- ChatService emits; anything on the server may listen.
+
+export type DialogueListener = (character: Model, message: string) => void
+
+const listeners: DialogueListener[] = []
+
+export function onDialogue(listener: DialogueListener): () => void {
+    listeners:push(listener)
+    return () => {
+        const index = listeners:indexOf(listener)
+        if (index) table.remove(listeners, index)
+    }
+}
+
+export function emit(character: Model, message: string) {
+    for (const listener of [...listeners]) {
+        task.spawn(listener, character, message)
+    }
+}

@@ -1,0 +1,86 @@
+-- Plays the next "Footstep<N>" sound in a character's HumanoidRootPart each
+-- time its client reports a footstep ("Footstep" bridge message). Only
+-- characters with a "StepEvent" marker take part.
+
+import { mount } from "../../Assets/CharacterAssets"
+
+const Players = game:GetService("Players")
+
+type FootstepState = {
+    hrp: BasePart,
+    sounds: Sound[],
+    current: number,
+}
+
+const states: { [Model]: FootstepState } = {}
+
+function setupCharacter(character: Model) {
+    const hrp = character:WaitForChild<BasePart>("HumanoidRootPart")
+
+    if (not character:WaitForChild("StepEvent", 10)) return
+
+    -- The footstep sounds are mounted from Assets
+    mount(character)
+
+    -- Find and sort Footstep sounds numerically
+    const found: { sound: Sound, number: number }[] = []
+
+    for (const sound of hrp:GetChildren()) {
+        if (sound:IsA("Sound")) {
+            const match = sound.Name:match("^Footstep(%d+)$")
+            if (match) {
+                found:push({ sound: sound, number: tonumber(match[1]) ?? 0 })
+            }
+        }
+    }
+
+    found:sort((a, b) => a.number < b.number)
+
+    states[character] = {
+        hrp: hrp,
+        sounds: found:map(entry => entry.sound),
+        current: 1,
+    }
+
+    character.AncestryChanged:Connect((_, parent) => {
+        if (not parent) states[character] = nil
+    })
+}
+
+bridge.onServer("Footstep", (player: Player) => {
+    const character = player.Character
+    if (not character) return
+
+    const state = states[character]
+    if (not state) return
+    if (state.sounds.length == 0) return
+
+    const selectedSound = state.sounds[state.current]
+
+    if (selectedSound and selectedSound.Parent) {
+        const clonedSound = selectedSound:Clone()
+        clonedSound.Parent = state.hrp
+        clonedSound:Play()
+
+        task.spawn(() => {
+            task.wait(clonedSound.TimeLength)
+            if (clonedSound.Parent) clonedSound:Destroy()
+        })
+    }
+
+    -- Move to the next footstep
+    state.current += 1
+    if (state.current > state.sounds.length) state.current = 1
+})
+
+function setupPlayer(player: Player) {
+    player.CharacterAdded:Connect(character => {
+        task.spawn(setupCharacter, character)
+    })
+
+    if (player.Character) task.spawn(setupCharacter, player.Character)
+}
+
+Players.PlayerAdded:Connect(setupPlayer)
+
+for (const player of Players:GetPlayers()) setupPlayer(player)

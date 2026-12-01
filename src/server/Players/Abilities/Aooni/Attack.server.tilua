@@ -1,0 +1,17 @@
+-- Aooni: Attack
+import { createMeleeAbility } from "../MeleeAbility"
+import { Sounds, findPath } from "../../../../shared/Assets"
+
+createMeleeAbility({
+    ability: "Attack",
+    animation: "Attack",
+    hitSound: "SlashHit",
+    backupSounds: findPath(Sounds, "Abilities", "Aooni", "Attack"),
+
+    hitboxAmount: 6,
+    hitboxSize: Vector3.new(4, 7.3, 5),
+    hitboxOffset: CFrame.new(0, -0.7, -1.1),
+    windupDuration: 0.4,
+    damage: 12.5,
+    finisherFling: Vector3.new(0, 70, 0),
+})

@@ -1,0 +1,41 @@
+-- Round state shared by the server and the clients.
+--
+-- ReplicatedStorage.Values.Round
+--   attribute State    "Waiting" | "Intermission" | "Playing" | "Ending"
+--   attribute Result   who won the last round (shown while State is "Ending")
+--   TimeLeft           seconds left in the current round
+--   Intermission       seconds left before the next round
+--
+-- A player taking part in the current round has the attribute Role
+-- ("Killer" or "Survivor"); players in the lobby have none.
+
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+export type RoundState = "Waiting" | "Intermission" | "Playing" | "Ending"
+export type Role = "Killer" | "Survivor"
+
+export const ROLE_ATTRIBUTE = "Role"
+export const STATE_ATTRIBUTE = "State"
+export const RESULT_ATTRIBUTE = "Result"
+
+export const RoundValues: Instance = ReplicatedStorage:WaitForChild("Values"):WaitForChild("Round")
+export const TimeLeft: NumberValue = RoundValues:WaitForChild<NumberValue>("TimeLeft")
+export const Intermission: NumberValue = RoundValues:WaitForChild<NumberValue>("Intermission")
+
+export function getState(): RoundState {
+    const state = RoundValues:GetAttribute(STATE_ATTRIBUTE)
+    if (state == "Intermission" or state == "Playing" or state == "Ending") return state
+    return "Waiting"
+}
+
+-- The player's role in the current round, nil while in the lobby.
+export function getRole(player: Player): Role | nil {
+    const role = player:GetAttribute(ROLE_ATTRIBUTE)
+    if (role == "Killer" or role == "Survivor") return role
+    return nil
+}
+
+-- Name of the player folder holding the equipped character of each side.
+export function equipFolderName(role: Role): string {
+    return role == "Killer" ? "KillerEquipped" : "SurvivorEquipped"
+}

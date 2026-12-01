@@ -1,0 +1,9 @@
+{
+    "types": [
+        "roblox",
+        "bridge"
+    ],
+    "output": "files",
+    "rootDir": "src",
+    "sourceMap": ".tilua/sourcemap.json"
+}

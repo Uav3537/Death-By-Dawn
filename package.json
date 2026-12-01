@@ -1,0 +1,12 @@
+{
+  "name": "deathofdawn",
+  "private": true,
+  "devDependencies": {
+    "@tilua-types/bridge": "^2.4.0",
+    "@tilua-types/roblox": "^10.1.3",
+    "@tilua/compiler": "^9.3.0"
+  },
+  "scripts": {
+    "dev": "tilua-sync connect"
+  }
+}

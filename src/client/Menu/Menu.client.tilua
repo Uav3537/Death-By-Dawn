@@ -1,0 +1,386 @@
+-- The lobby menu: a "Characters" button on the left opens the character
+-- picker (equips through the "Character" bridge message), and a timer at the
+-- top shows the intermission / round countdown and the last round's result.
+
+import Killers from "../../shared/Data/Killers"
+import Survivors from "../../shared/Data/Survivors"
+import type { CharacterInfo } from "../../shared/Data/Types"
+import {
+    RoundValues, TimeLeft, Intermission, getState, getRole, equipFolderName,
+    ROLE_ATTRIBUTE, STATE_ATTRIBUTE, RESULT_ATTRIBUTE,
+} from "../../shared/Round"
+import type { Role } from "../../shared/Round"
+
+const Players = game:GetService("Players")
+
+const player = Players.LocalPlayer
+const PlayerGui = player:WaitForChild<PlayerGui>("PlayerGui")
+
+--==================================================
+-- STYLE
+--==================================================
+
+const FONT = Enum.Font.GothamBold
+const FONT_BODY = Enum.Font.Gotham
+
+const COLOR_PANEL = Color3.fromRGB(16, 14, 20)
+const COLOR_CARD = Color3.fromRGB(30, 27, 36)
+const COLOR_TEXT = Color3.fromRGB(235, 230, 240)
+const COLOR_MUTED = Color3.fromRGB(140, 132, 150)
+const COLOR_ACCENT = Color3.fromRGB(200, 40, 50)
+const COLOR_EQUIPPED = Color3.fromRGB(240, 190, 70)
+
+function corner(parent: Instance, radius: number) {
+    const ui = Instance.new("UICorner")
+    ui.CornerRadius = UDim.new(0, radius)
+    ui.Parent = parent
+}
+
+function stroke(parent: Instance, color: Color3, thickness: number): UIStroke {
+    const ui = Instance.new("UIStroke")
+    ui.Color = color
+    ui.Thickness = thickness
+    ui.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    ui.Parent = parent
+    return ui
+}
+
+function label(parent: Instance, text: string, size: number, font: Enum.Font): TextLabel {
+    const ui = Instance.new("TextLabel")
+    ui.BackgroundTransparency = 1
+    ui.Text = text
+    ui.TextSize = size
+    ui.Font = font
+    ui.TextColor3 = COLOR_TEXT
+    ui.Parent = parent
+    return ui
+}
+
+--==================================================
+-- LAYOUT
+--==================================================
+
+const gui = Instance.new("ScreenGui")
+gui.Name = "Menu"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = PlayerGui
+
+-- Timer (top center)
+const timer = label(gui, "", 20, FONT)
+timer.AnchorPoint = Vector2.new(0.5, 0)
+timer.Position = UDim2.new(0.5, 0, 0, 10)
+timer.Size = UDim2.new(0, 300, 0, 38)
+timer.BackgroundColor3 = COLOR_PANEL
+timer.BackgroundTransparency = 0.25
+corner(timer, 8)
+
+const resultLabel = label(gui, "", 26, FONT)
+resultLabel.AnchorPoint = Vector2.new(0.5, 0)
+resultLabel.Position = UDim2.new(0.5, 0, 0, 56)
+resultLabel.Size = UDim2.new(0, 500, 0, 40)
+resultLabel.TextColor3 = COLOR_EQUIPPED
+resultLabel.TextStrokeTransparency = 0.4
+resultLabel.Visible = false
+
+-- Characters button (left)
+const openButton = Instance.new("TextButton")
+openButton.Name = "CharactersButton"
+openButton.AnchorPoint = Vector2.new(0, 0.5)
+openButton.Position = UDim2.new(0, 16, 0.5, 0)
+openButton.Size = UDim2.new(0, 160, 0, 46)
+openButton.BackgroundColor3 = COLOR_ACCENT
+openButton.Text = "CHARACTERS"
+openButton.TextSize = 18
+openButton.Font = FONT
+openButton.TextColor3 = COLOR_TEXT
+openButton.AutoButtonColor = true
+openButton.Parent = gui
+corner(openButton, 8)
+
+-- Character picker panel
+const panel = Instance.new("Frame")
+panel.Name = "CharacterPicker"
+panel.AnchorPoint = Vector2.new(0, 0.5)
+panel.Position = UDim2.new(0, 192, 0.5, 0)
+panel.Size = UDim2.new(0, 560, 0, 460)
+panel.BackgroundColor3 = COLOR_PANEL
+panel.BackgroundTransparency = 0.05
+panel.Visible = false
+panel.Parent = gui
+corner(panel, 10)
+stroke(panel, COLOR_CARD, 2)
+
+const title = label(panel, "CHOOSE YOUR CHARACTER", 18, FONT)
+title.Position = UDim2.new(0, 16, 0, 12)
+title.Size = UDim2.new(1, -60, 0, 24)
+title.TextXAlignment = Enum.TextXAlignment.Left
+
+const closeButton = Instance.new("TextButton")
+closeButton.AnchorPoint = Vector2.new(1, 0)
+closeButton.Position = UDim2.new(1, -10, 0, 10)
+closeButton.Size = UDim2.new(0, 28, 0, 28)
+closeButton.BackgroundColor3 = COLOR_CARD
+closeButton.Text = "X"
+closeButton.TextSize = 16
+closeButton.Font = FONT
+closeButton.TextColor3 = COLOR_TEXT
+closeButton.Parent = panel
+corner(closeButton, 6)
+
+-- Tabs
+const tabs = Instance.new("Frame")
+tabs.BackgroundTransparency = 1
+tabs.Position = UDim2.new(0, 16, 0, 46)
+tabs.Size = UDim2.new(1, -32, 0, 34)
+tabs.Parent = panel
+
+const tabLayout = Instance.new("UIListLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.Padding = UDim.new(0, 8)
+tabLayout.Parent = tabs
+
+function makeTab(text: string): TextButton {
+    const tab = Instance.new("TextButton")
+    tab.Size = UDim2.new(0, 130, 1, 0)
+    tab.BackgroundColor3 = COLOR_CARD
+    tab.Text = text
+    tab.TextSize = 15
+    tab.Font = FONT
+    tab.TextColor3 = COLOR_TEXT
+    tab.Parent = tabs
+    corner(tab, 6)
+    return tab
+}
+
+const survivorTab = makeTab("SURVIVORS")
+const killerTab = makeTab("KILLERS")
+
+-- Card grid
+const grid = Instance.new("ScrollingFrame")
+grid.BackgroundTransparency = 1
+grid.BorderSizePixel = 0
+grid.Position = UDim2.new(0, 16, 0, 90)
+grid.Size = UDim2.new(1, -32, 1, -170)
+grid.CanvasSize = UDim2.new(0, 0, 0, 0)
+grid.AutomaticCanvasSize = Enum.AutomaticSize.Y
+grid.ScrollBarThickness = 4
+grid.Parent = panel
+
+const gridLayout = Instance.new("UIGridLayout")
+gridLayout.CellSize = UDim2.new(0, 120, 0, 150)
+gridLayout.CellPadding = UDim2.new(0, 10, 0, 10)
+gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
+gridLayout.Parent = grid
+
+const gridPadding = Instance.new("UIPadding")
+gridPadding.PaddingTop = UDim.new(0, 4)
+gridPadding.PaddingLeft = UDim.new(0, 4)
+gridPadding.Parent = grid
+
+-- Equipped character details (bottom)
+const details = Instance.new("Frame")
+details.BackgroundColor3 = COLOR_CARD
+details.Position = UDim2.new(0, 16, 1, -72)
+details.Size = UDim2.new(1, -32, 0, 58)
+details.Parent = panel
+corner(details, 8)
+
+const detailName = label(details, "", 16, FONT)
+detailName.Position = UDim2.new(0, 12, 0, 6)
+detailName.Size = UDim2.new(1, -24, 0, 20)
+detailName.TextXAlignment = Enum.TextXAlignment.Left
+detailName.TextColor3 = COLOR_EQUIPPED
+
+const detailQuote = label(details, "", 13, FONT_BODY)
+detailQuote.Position = UDim2.new(0, 12, 0, 28)
+detailQuote.Size = UDim2.new(1, -24, 0, 24)
+detailQuote.TextXAlignment = Enum.TextXAlignment.Left
+detailQuote.TextColor3 = COLOR_MUTED
+detailQuote.TextTruncate = Enum.TextTruncate.AtEnd
+
+--==================================================
+-- CHARACTER PICKER
+--==================================================
+
+let currentRole: Role = "Survivor"
+
+function roster(role: Role): { [string]: CharacterInfo } {
+    return role == "Killer" ? Killers : Survivors
+}
+
+function typeName(role: Role): string {
+    return role == "Killer" ? "Killers" : "Survivors"
+}
+
+function equipFolder(role: Role): Instance {
+    return player:WaitForChild(equipFolderName(role))
+}
+
+function boughtFolder(role: Role): Instance {
+    return player:WaitForChild("BoughtCharacters"):WaitForChild(typeName(role))
+}
+
+function equippedKey(role: Role): string | nil {
+    return equipFolder(role):GetChildren()[1]?.Name
+}
+
+function isOwned(role: Role, key: string, info: CharacterInfo): boolean {
+    return info.Starter == true or boughtFolder(role):FindFirstChild(key) ~= nil
+}
+
+-- Starters first, then cheapest first, then by name
+function sortedKeys(role: Role): string[] {
+    const list = roster(role)
+    const keys: string[] = []
+    for (const [key] of pairs(list)) keys:push(key)
+
+    keys:sort((a, b) => {
+        const infoA = list[a]
+        const infoB = list[b]
+        if ((infoA.Starter == true) ~= (infoB.Starter == true)) return infoA.Starter == true
+        const priceA = infoA.Price ?? 0
+        const priceB = infoB.Price ?? 0
+        if (priceA ~= priceB) return priceA < priceB
+        return infoA.Name < infoB.Name
+    })
+    return keys
+}
+
+function makeCard(role: Role, key: string, info: CharacterInfo, order: number, equipped: boolean) {
+    const owned = isOwned(role, key, info)
+
+    const card = Instance.new("TextButton")
+    card.Name = key
+    card.LayoutOrder = order
+    card.BackgroundColor3 = COLOR_CARD
+    card.Text = ""
+    card.AutoButtonColor = owned
+    card.Parent = grid
+    corner(card, 8)
+    stroke(card, equipped ? COLOR_EQUIPPED : COLOR_CARD, equipped ? 3 : 1)
+
+    const image = Instance.new("ImageLabel")
+    image.BackgroundTransparency = 1
+    image.Position = UDim2.new(0, 8, 0, 8)
+    image.Size = UDim2.new(1, -16, 0, 96)
+    image.Image = info.ImageAsset
+    image.ScaleType = Enum.ScaleType.Crop
+    image.ImageTransparency = owned ? 0 : 0.6
+    image.Parent = card
+    corner(image, 6)
+
+    const nameLabel = label(card, info.Name, 14, FONT)
+    nameLabel.Position = UDim2.new(0, 6, 0, 108)
+    nameLabel.Size = UDim2.new(1, -12, 0, 18)
+    nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    nameLabel.TextColor3 = owned ? COLOR_TEXT : COLOR_MUTED
+
+    let status = "OWNED"
+    if (equipped) {
+        status = "EQUIPPED"
+    } elseif (not owned) {
+        status = `LOCKED - ${info.Price ?? 0} PTS`
+    }
+
+    const statusLabel = label(card, status, 11, FONT_BODY)
+    statusLabel.Position = UDim2.new(0, 6, 0, 128)
+    statusLabel.Size = UDim2.new(1, -12, 0, 14)
+    statusLabel.TextColor3 = equipped ? COLOR_EQUIPPED : COLOR_MUTED
+
+    card.Activated:Connect(() => {
+        if (not owned or equipped) return
+        bridge.send("Character", "Equip", typeName(role), key)
+    })
+}
+
+function render() {
+    for (const child of grid:GetChildren()) {
+        if (child:IsA("GuiButton")) child:Destroy()
+    }
+
+    const list = roster(currentRole)
+    const equipped = equippedKey(currentRole)
+
+    for (const [index, key] of ipairs(sortedKeys(currentRole))) {
+        makeCard(currentRole, key, list[key], index, key == equipped)
+    }
+
+    survivorTab.BackgroundColor3 = currentRole == "Survivor" ? COLOR_ACCENT : COLOR_CARD
+    killerTab.BackgroundColor3 = currentRole == "Killer" ? COLOR_ACCENT : COLOR_CARD
+
+    const info = equipped ? list[equipped] : nil
+    detailName.Text = info ? info.Name : "Nothing equipped"
+    detailQuote.Text = info ? `"${info.Quote}"` : ""
+}
+
+function selectTab(role: Role) {
+    currentRole = role
+    render()
+}
+
+survivorTab.Activated:Connect(() => selectTab("Survivor"))
+killerTab.Activated:Connect(() => selectTab("Killer"))
+
+openButton.Activated:Connect(() => {
+    panel.Visible = not panel.Visible
+    if (panel.Visible) render()
+})
+closeButton.Activated:Connect(() => {
+    panel.Visible = false
+})
+
+-- Re-render when the server changes what is owned or equipped
+for (const role of ["Survivor", "Killer"] as Role[]) {
+    for (const folder of [equipFolder(role), boughtFolder(role)]) {
+        folder.ChildAdded:Connect(() => {
+            if (panel.Visible) render()
+        })
+        folder.ChildRemoved:Connect(() => {
+            if (panel.Visible) render()
+        })
+    }
+}
+
+--==================================================
+-- TIMER / VISIBILITY
+--==================================================
+
+function formatTime(seconds: number): string {
+    const total = math.max(math.floor(seconds), 0)
+    return string.format("%d:%02d", total // 60, total % 60)
+}
+
+function updateTimer() {
+    const state = getState()
+
+    if (state == "Waiting") {
+        timer.Text = "WAITING FOR PLAYERS"
+    } elseif (state == "Intermission") {
+        timer.Text = `INTERMISSION  ${formatTime(Intermission.Value)}`
+    } elseif (state == "Playing") {
+        timer.Text = `DAWN IN  ${formatTime(TimeLeft.Value)}`
+    } else {
+        timer.Text = "ROUND OVER"
+    }
+
+    const result = RoundValues:GetAttribute(RESULT_ATTRIBUTE)
+    resultLabel.Visible = state == "Ending" and typeof result == "string"
+    resultLabel.Text = typeof result == "string" ? result : ""
+}
+
+-- The menu is only available in the lobby
+function updateMenu() {
+    const inLobby = getRole(player) == nil
+    openButton.Visible = inLobby
+    if (not inLobby) panel.Visible = false
+}
+
+RoundValues:GetAttributeChangedSignal(STATE_ATTRIBUTE):Connect(updateTimer)
+RoundValues:GetAttributeChangedSignal(RESULT_ATTRIBUTE):Connect(updateTimer)
+TimeLeft.Changed:Connect(updateTimer)
+Intermission.Changed:Connect(updateTimer)
+player:GetAttributeChangedSignal(ROLE_ATTRIBUTE):Connect(updateMenu)
+
+updateTimer()
+updateMenu()

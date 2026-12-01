@@ -1,0 +1,476 @@
+-- SheetMusicBoss: WalkspeedOverride (a horizontal dash with a burning hit)
+
+import { onAbility } from "../AbilityService"
+
+const Debris = game:GetService("Debris")
+const RunService = game:GetService("RunService")
+const TweenService = game:GetService("TweenService")
+
+--//========================================================
+--// SETTINGS
+--//========================================================
+
+const DASH_SPEED = 70
+const DASH_DURATION = 2
+const WIND_UP = 0.5
+
+-- How long the attacker can physically move too little
+-- before the dash is considered stuck against a wall.
+const DASH_STUCK_TIME = 1
+
+-- Minimum horizontal movement per second required to count as moving.
+const DASH_MIN_MOVEMENT_SPEED = 5
+
+const HITBOX_SIZE = Vector3.new(7, 7, 7)
+const HITBOX_DISTANCE = 7
+const HITBOX_SPAWN_RATE = 0
+const HITBOX_LIFETIME = 0.01
+
+const DAMAGE = 10
+
+-- How long the attacker takes to slowly stop after hitting someone.
+const HIT_STOP_TIME = 1
+
+-- How long Firebrand takes to fade out.
+const FIREBRAND_FADE_TIME = 1
+
+const RED_COLOR = Color3.fromRGB(255, 0, 0)
+const GREEN_COLOR = Color3.fromRGB(0, 255, 0)
+
+const SurvivorsFolder = workspace:WaitForChild("Players"):WaitForChild("Survivors")
+
+--//========================================================
+--// CREATE HITBOX
+--//========================================================
+
+function createHitbox(cframe: CFrame): Part {
+    const hitbox = Instance.new("Part")
+
+    hitbox.Name = "OverrideHitbox"
+    hitbox.Size = HITBOX_SIZE
+    hitbox.Color = RED_COLOR
+    hitbox.Material = Enum.Material.ForceField
+
+    hitbox.Transparency = 0
+
+    hitbox.CanCollide = false
+    hitbox.CanTouch = true
+    hitbox.CanQuery = true
+
+    hitbox.Anchored = true
+    hitbox.CFrame = cframe
+
+    const visuals = workspace:FindFirstChild("Visuals")
+    if (not visuals) error("Workspace.Visuals is missing")
+    hitbox.Parent = visuals:WaitForChild("Hitboxes")
+
+    return hitbox
+}
+
+--//========================================================
+--// LOAD ANIMATION
+--//========================================================
+
+function loadAnimationFromFolder(animationSourceCharacter: Model, playingCharacter: Model, animationName: string): AnimationTrack | nil {
+    const humanoid = playingCharacter:FindFirstChildOfClass("Humanoid")
+    if (not humanoid) return nil
+
+    const configuration = animationSourceCharacter:FindFirstChild("Configuration")
+    if (not configuration) {
+        warn("No Configuration found in:", animationSourceCharacter.Name)
+        return nil
+    }
+
+    const animations = configuration:FindFirstChild("Animations")
+    if (not animations) {
+        warn("No Animations folder found in:", animationSourceCharacter.Name)
+        return nil
+    }
+
+    const animation = animations:FindFirstChild(animationName)
+    if (not animation or not animation:IsA("Animation")) {
+        warn("Could not find animation:", animationName, "in", animationSourceCharacter.Name, "Configuration > Animations")
+        return nil
+    }
+
+    let animator = humanoid:FindFirstChildOfClass("Animator")
+    if (not animator) {
+        const created = Instance.new("Animator")
+        created.Parent = humanoid
+        animator = created
+    }
+
+    return animator:LoadAnimation(animation)
+}
+
+--//========================================================
+--// PLAY SOUND
+--//========================================================
+
+function playSound(character: Model, soundName: string) {
+    const hrp = character:FindFirstChild("HumanoidRootPart")
+    if (not hrp) return
+
+    -- Stop all other sounds
+    for (const object of hrp:GetChildren()) {
+        if (object:IsA("Sound")) object:Stop()
+    }
+
+    -- Play the chosen sound
+    const sound = hrp:FindFirstChild(soundName)
+    if (sound and sound:IsA("Sound")) sound:Play()
+}
+
+--//========================================================
+--// RANDOM VOICELINE
+--//========================================================
+
+function playRandomVoiceLine(character: Model, prefix: string) {
+    const head = character:FindFirstChild("Head")
+    if (not head) return
+
+    const voiceLines: Sound[] = []
+
+    for (const object of head:GetChildren()) {
+        if (object:IsA("Sound") and string.match(object.Name, "^" + prefix + "%d+$")) {
+            voiceLines:push(object)
+        }
+    }
+
+    if (voiceLines.length == 0) return
+
+    for (const object of head:GetChildren()) {
+        if (object:IsA("Sound")) object:Stop()
+    }
+
+    voiceLines[math.random(1, voiceLines.length)]:Play()
+}
+
+--//========================================================
+--// FIREBRAND
+--//========================================================
+
+-- Firebrand is a Part inside the character; the recursive search allows it
+-- to be inside accessories / folders.
+function getFirebrand(character: Model): Instance | nil {
+    return character:FindFirstChild("firebrand", true)
+}
+
+function setFirebrandTrailEnabled(character: Model, enabled: boolean) {
+    const firebrand = getFirebrand(character)
+    if (not firebrand) return
+
+    for (const object of firebrand:GetDescendants()) {
+        if (object:IsA("Trail")) object.Enabled = enabled
+    }
+
+    for (const object of firebrand:GetDescendants()) {
+        if (object:IsA("Sparkles")) object.Enabled = enabled
+    }
+}
+
+function setFirebrandVisible(character: Model) {
+    const firebrand = getFirebrand(character)
+    if (not firebrand) return
+
+    if (firebrand:IsA("BasePart")) {
+        firebrand.Transparency = 0
+    } elseif (firebrand:IsA("Decal") or firebrand:IsA("Texture")) {
+        firebrand.Transparency = 0
+    } elseif (firebrand:IsA("ImageLabel") or firebrand:IsA("ImageButton")) {
+        firebrand.ImageTransparency = 0
+    }
+}
+
+function fadeFirebrand(character: Model) {
+    const firebrand = getFirebrand(character)
+    if (not firebrand) return
+
+    const tweenInfo = TweenInfo.new(FIREBRAND_FADE_TIME, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+
+    if (firebrand:IsA("BasePart")) {
+        TweenService:Create(firebrand, tweenInfo, { Transparency: 1 }):Play()
+    } elseif (firebrand:IsA("Decal") or firebrand:IsA("Texture")) {
+        TweenService:Create(firebrand, tweenInfo, { Transparency: 1 }):Play()
+    } elseif (firebrand:IsA("ImageLabel") or firebrand:IsA("ImageButton")) {
+        TweenService:Create(firebrand, tweenInfo, { ImageTransparency: 1 }):Play()
+    }
+}
+
+--//========================================================
+--// FIND VICTIM
+--//========================================================
+
+-- Only characters/NPCs inside workspace.Players.Survivors can be hit.
+function findVictim(hitbox: BasePart, attackingCharacter: Model): [Model, Humanoid] | nil {
+    for (const part of workspace:GetPartsInPart(hitbox)) {
+        const model = part:FindFirstAncestorOfClass("Model")
+
+        if (model and model ~= attackingCharacter and model:IsDescendantOf(SurvivorsFolder)) {
+            const humanoid = model:FindFirstChildOfClass("Humanoid")
+            if (humanoid and humanoid.Health > 0) {
+                return [model, humanoid]
+            }
+        }
+    }
+
+    return nil
+}
+
+--//========================================================
+--// SLOW DOWN (horizontal only)
+--//========================================================
+
+-- Smoothly stops ONLY the horizontal movement; Y is preserved completely.
+function easeOutHorizontal(hrp: BasePart) {
+    task.spawn(() => {
+        const startTime = os.clock()
+        const startVelocity = hrp.AssemblyLinearVelocity
+        const startHorizontal = Vector3.new(startVelocity.X, 0, startVelocity.Z)
+
+        while (hrp.Parent and os.clock() - startTime < HIT_STOP_TIME) {
+            const alpha = (os.clock() - startTime) / HIT_STOP_TIME
+            const easedAlpha = 1 - (1 - alpha) * (1 - alpha)
+
+            const currentVelocity = hrp.AssemblyLinearVelocity
+            const horizontalVelocity = startHorizontal:Lerp(Vector3.zero, easedAlpha)
+
+            hrp.AssemblyLinearVelocity = Vector3.new(horizontalVelocity.X, currentVelocity.Y, horizontalVelocity.Z)
+
+            RunService.Heartbeat:Wait()
+        }
+
+        if (hrp.Parent) {
+            const currentVelocity = hrp.AssemblyLinearVelocity
+            hrp.AssemblyLinearVelocity = Vector3.new(0, currentVelocity.Y, 0)
+        }
+    })
+}
+
+--//========================================================
+--// PERFORM DASH ATTACK
+--//========================================================
+
+function performDash(player: Player, character: Model) {
+    const humanoid = character:FindFirstChildOfClass("Humanoid")
+    const hrp = character:FindFirstChild<BasePart>("HumanoidRootPart")
+
+    if (not humanoid or not hrp) return
+    if (humanoid.Health <= 0) return
+
+    -- LOAD ANIMATIONS (WOStart plays BEFORE the dash and hitboxes)
+    const woStart = loadAnimationFromFolder(character, character, "WOStart")
+    const woLoop = loadAnimationFromFolder(character, character, "WOLoop")
+    const woMiss = loadAnimationFromFolder(character, character, "WOMiss")
+    const woHit = loadAnimationFromFolder(character, character, "WOHit")
+
+    -- START ATTACK
+    setFirebrandVisible(character)
+    setFirebrandTrailEnabled(character, true)
+
+    playSound(character, "Unsheath")
+    playRandomVoiceLine(character, "wo")
+
+    -- PLAY WOStart BEFORE DASH
+    if (woStart) {
+        woStart:Play(0)
+        task.wait(WIND_UP)
+    }
+
+    -- Character may have died during WOStart.
+    if (not character.Parent or not hrp.Parent or humanoid.Health <= 0) {
+        setFirebrandTrailEnabled(character, false)
+        fadeFirebrand(character)
+        return
+    }
+
+    -- START WOLoop AFTER WOStart
+    if (woLoop) {
+        woLoop.Looped = true
+        woLoop:Play(0)
+    }
+
+    -- DASH STATE
+    let finished = false
+    let elapsed = 0
+    let hitboxTimer = 0
+    -- Time spent barely moving while the dash is active.
+    let stuckTimer = 0
+    let connection: RBXScriptConnection | nil = nil
+
+    -- LOCK DASH DIRECTION (strictly horizontal)
+    let dashDirection = hrp.CFrame.LookVector
+    dashDirection = Vector3.new(dashDirection.X, 0, dashDirection.Z)
+
+    if (dashDirection.Magnitude > 0) {
+        dashDirection = dashDirection.Unit
+    } else {
+        dashDirection = Vector3.new(0, 0, -1)
+    }
+
+    -- DASH MOVEMENT: every frame only X and Z change; Y is left to gravity.
+    function applyDashVelocity() {
+        if (not hrp.Parent) return
+        const currentVelocity = hrp.AssemblyLinearVelocity
+        hrp.AssemblyLinearVelocity = Vector3.new(dashDirection.X * DASH_SPEED, currentVelocity.Y, dashDirection.Z * DASH_SPEED)
+    }
+
+    -- Start the dash immediately after WOStart.
+    applyDashVelocity()
+
+    function stopDash() {
+        if (not hrp.Parent) return
+        setFirebrandTrailEnabled(character, false)
+        easeOutHorizontal(hrp)
+    }
+
+    function disconnect() {
+        if (connection) {
+            connection:Disconnect()
+            connection = nil
+        }
+    }
+
+    -- MISS / STUCK
+    function stopFromMiss() {
+        if (finished) return
+        finished = true
+
+        -- Stop spawning hitboxes immediately.
+        disconnect()
+
+        if (woLoop and woLoop.IsPlaying) woLoop:Stop()
+
+        stopDash()
+
+        if (woMiss) woMiss:Play(0)
+
+        playSound(character, "halt")
+        playRandomVoiceLine(character, "wo_miss")
+
+        fadeFirebrand(character)
+    }
+
+    -- STOP DASH AFTER HIT
+    function stopFromHit() {
+        if (finished) return
+        finished = true
+
+        disconnect()
+
+        if (woLoop and woLoop.IsPlaying) woLoop:Stop()
+
+        setFirebrandTrailEnabled(character, false)
+
+        easeOutHorizontal(hrp)
+
+        if (woHit) woHit:Play(0)
+
+        playSound(character, "SwordLunge")
+        playRandomVoiceLine(character, "wo_hit")
+
+        -- Sword stays visible for 1 second before fading.
+        task.delay(1, () => {
+            if (character.Parent) fadeFirebrand(character)
+        })
+    }
+
+    -- TRACK ACTUAL HRP MOVEMENT
+    let lastHRPPosition = hrp.Position
+
+    -- DASH LOOP
+    connection = RunService.Heartbeat:Connect(deltaTime => {
+        if (finished) return
+
+        if (not character.Parent or not hrp.Parent or humanoid.Health <= 0) {
+            finished = true
+            disconnect()
+            stopDash()
+            if (woLoop and woLoop.IsPlaying) woLoop:Stop()
+            fadeFirebrand(character)
+            return
+        }
+
+        -- UPDATE TIME
+        elapsed += deltaTime
+        hitboxTimer += deltaTime
+
+        -- CHECK ACTUAL (horizontal) MOVEMENT
+        const currentPosition = hrp.Position
+        const movement = currentPosition - lastHRPPosition
+        const horizontalMovement = Vector3.new(movement.X, 0, movement.Z)
+        const movementSpeed = horizontalMovement.Magnitude / math.max(deltaTime, 0.001)
+
+        lastHRPPosition = currentPosition
+
+        -- CHECK IF STUCK AGAINST A WALL
+        if (movementSpeed < DASH_MIN_MOVEMENT_SPEED) {
+            stuckTimer += deltaTime
+            if (stuckTimer >= DASH_STUCK_TIME) {
+                -- Stopped moving for long enough: assume a wall and miss.
+                stopFromMiss()
+                return
+            }
+        } else {
+            stuckTimer = 0
+        }
+
+        -- DASH MOVEMENT (X/Z only: jumping keeps rising, gravity still pulls)
+        applyDashVelocity()
+
+        -- SPAWN HITBOX
+        if (hitboxTimer >= HITBOX_SPAWN_RATE) {
+            hitboxTimer = 0
+
+            const hitboxPosition = hrp.Position + dashDirection * HITBOX_DISTANCE
+            const hitboxCFrame = CFrame.lookAt(hitboxPosition, hitboxPosition + dashDirection)
+            const hitbox = createHitbox(hitboxCFrame)
+
+            -- Check immediately.
+            const victim = findVictim(hitbox, character)
+
+            if (victim) {
+                const [victimCharacter, victimHumanoid] = victim
+
+                const victimStatus = victimCharacter:FindFirstChild("Status")
+                const effect = Instance.new("NumberValue")
+                effect.Name = "Fire"
+                effect.Value = 4
+                effect.Parent = victimStatus
+
+                hitbox.Color = GREEN_COLOR
+
+                victimHumanoid:TakeDamage(DAMAGE)
+
+                Debris:AddItem(hitbox, HITBOX_LIFETIME)
+
+                task.spawn(stopFromHit)
+
+                return
+            }
+
+            -- No victim.
+            Debris:AddItem(hitbox, HITBOX_LIFETIME)
+        }
+
+        -- DASH TIME LIMIT
+        if (elapsed >= DASH_DURATION) {
+            finished = true
+            disconnect()
+
+            -- Stop horizontal movement, keep vertical velocity.
+            stopDash()
+
+            if (woLoop and woLoop.IsPlaying) woLoop:Stop(0)
+
+            if (woMiss) woMiss:Play(0)
+
+            playSound(character, "halt")
+            playRandomVoiceLine(character, "wo_miss")
+
+            fadeFirebrand(character)
+        }
+    })
+}
+
+onAbility("WalkspeedOverride", performDash)

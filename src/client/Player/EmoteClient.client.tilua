@@ -1,0 +1,186 @@
+-- Emote bar (G on PC, a button on mobile). Talks to EmoteServer through the
+-- "Emote" / "EmoteState" bridge messages.
+
+import Emotes from "../../shared/Data/Emotes"
+import type { EmoteInfo } from "../../shared/Data/Types"
+
+const UserInputService = game:GetService("UserInputService")
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+
+const player = Players.LocalPlayer
+
+-- Is this player a developer (the game's creator, or in its group)?
+let isDev = false
+pcall(() => {
+    isDev = player.UserId == game.CreatorId
+        or (Players:GetPlayerByUserId(player.UserId)?:GetRankInGroup(game.CreatorId) ?? 0) > 0
+})
+
+-- GUI setup
+const screenGui = Instance.new("ScreenGui")
+screenGui.Name = "EmoteGui"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = player:WaitForChild("PlayerGui")
+
+const frame = Instance.new("Frame")
+frame.Name = "EmoteBar"
+frame.AnchorPoint = Vector2.new(0, 1) -- bottom-left anchor
+frame.Position = UDim2.new(0, 20, 1, -20)
+frame.Size = UDim2.new(0, 0, 0, 80)
+frame.BackgroundTransparency = 1
+frame.AutomaticSize = Enum.AutomaticSize.X
+frame.Parent = screenGui
+
+const uiLayout = Instance.new("UIListLayout")
+uiLayout.FillDirection = Enum.FillDirection.Horizontal
+uiLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+uiLayout.SortOrder = Enum.SortOrder.LayoutOrder
+uiLayout.Padding = UDim.new(0, 8)
+uiLayout.Parent = frame
+
+let guiOpen = false
+let emoteActive = false
+let lastEmote: string | nil = nil
+
+function makeButton(name: string, data: EmoteInfo) {
+    const btn = Instance.new("TextButton")
+    btn.Name = name
+    btn.Size = UDim2.new(0, 140, 0, 64)
+    btn.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    btn.BorderSizePixel = 0
+    btn.Text = name
+    btn.TextSize = 18
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.LayoutOrder = 1
+    btn.Parent = frame
+
+    const corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 12)
+    corner.Parent = btn
+
+    -- Floating description (in the ScreenGui, not in the button)
+    const desc = Instance.new("TextLabel")
+    desc.Name = name + "_Desc"
+    desc.Size = UDim2.new(0, 200, 0, 0) -- auto height
+    desc.Position = UDim2.new(0, 0, 0, 0)
+    desc.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    desc.BackgroundTransparency = 0.25
+    desc.Text = data.Description
+    desc.TextSize = 14
+    desc.TextWrapped = true
+    desc.TextColor3 = Color3.fromRGB(255, 255, 255)
+    desc.Visible = false
+    desc.ZIndex = 10
+    desc.AutomaticSize = Enum.AutomaticSize.Y -- grow vertically
+    desc.Parent = screenGui
+
+    const descCorner = Instance.new("UICorner")
+    descCorner.CornerRadius = UDim.new(0, 8)
+    descCorner.Parent = desc
+
+    const padding = Instance.new("UIPadding")
+    padding.PaddingTop = UDim.new(0, 6)
+    padding.PaddingBottom = UDim.new(0, 6)
+    padding.PaddingLeft = UDim.new(0, 6)
+    padding.PaddingRight = UDim.new(0, 6)
+    padding.Parent = desc
+
+    function placeDescription() {
+        const absPos = btn.AbsolutePosition
+        const absSize = btn.AbsoluteSize
+
+        -- Above the button, centered
+        desc.Position = UDim2.fromOffset(
+            absPos.X + (absSize.X / 2) - (desc.AbsoluteSize.X / 2),
+            absPos.Y - desc.AbsoluteSize.Y - 6,
+        )
+    }
+
+    -- Hover events
+    btn.MouseEnter:Connect(() => {
+        placeDescription()
+        desc.Visible = true
+    })
+
+    btn.MouseLeave:Connect(() => {
+        desc.Visible = false
+    })
+
+    -- Reposition every frame in case the size changes (for long text)
+    btn.MouseEnter:Connect(() => {
+        RunService.RenderStepped:Connect(() => {
+            if (desc.Visible) placeDescription()
+        })
+    })
+
+    -- Click event
+    btn.MouseButton1Click:Connect(() => {
+        if (not emoteActive) {
+            bridge.send("Emote", "Play", name)
+            emoteActive = true
+            lastEmote = name
+            frame.Visible = false
+            guiOpen = false
+        }
+    })
+}
+
+-- Populate buttons
+for (const [name, data] of pairs(Emotes)) {
+    if (data.DevExclusive) {
+        if (isDev) makeButton(name, data) -- dev only
+    } else {
+        makeButton(name, data) -- visible to everyone
+    }
+}
+
+frame.Visible = false
+
+function toggle() {
+    if (emoteActive) {
+        bridge.send("Emote", "Cancel")
+    } else {
+        guiOpen = not guiOpen
+        frame.Visible = guiOpen
+    }
+}
+
+-- Keyboard toggle for PC
+UserInputService.InputBegan:Connect((input, gpe) => {
+    if (gpe) return
+    if (input.KeyCode == Enum.KeyCode.G) toggle()
+})
+
+-- Mobile toggle button
+if (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled) {
+    const toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "EmoteToggleButton"
+    toggleBtn.Size = UDim2.new(0, 100, 0, 40)
+    toggleBtn.Position = UDim2.new(1, -110, 0, 10)
+    toggleBtn.AnchorPoint = Vector2.new(1, 0)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    toggleBtn.Text = "Emotes"
+    toggleBtn.TextSize = 20
+    toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    toggleBtn.Parent = screenGui
+
+    const corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 12)
+    corner.Parent = toggleBtn
+
+    toggleBtn.MouseButton1Click:Connect(toggle)
+}
+
+-- Server events
+bridge.onClient("EmoteState", (msg: unknown, emoteName: unknown) => {
+    if (msg == "Started") {
+        emoteActive = true
+        lastEmote = typeof emoteName == "string" ? emoteName : nil
+        frame.Visible = false
+        guiOpen = false
+    } elseif (msg == "Ended") {
+        emoteActive = false
+        lastEmote = nil
+    }
+})

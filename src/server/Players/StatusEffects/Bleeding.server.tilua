@@ -1,0 +1,81 @@
+-- Bleeds a character while its Status folder holds a "Bleeding" NumberValue
+-- (the value is the remaining duration in seconds).
+
+import { Models, waitPath } from "../../../shared/Assets"
+
+const Players = game:GetService("Players")
+
+-- SETTINGS
+const DAMAGE_AMOUNT = 1
+const DAMAGE_INTERVAL = 0.5
+
+const BleedingEffects = waitPath(Models, "Effects", "StatusEffects", "Bleeding")
+
+function getTorso(character: Instance): BasePart | nil {
+    return character:FindFirstChild<BasePart>("Torso") ?? character:FindFirstChild<BasePart>("HumanoidRootPart")
+}
+
+function applyBleeding(character: Instance, bleedValue: NumberValue) {
+    const humanoid = character:FindFirstChildOfClass("Humanoid")
+    const torso = getTorso(character)
+    if (not humanoid or not torso) return
+
+    -- Prevent stacking
+    if (torso:FindFirstChild("BloodVFX")) return
+
+    const createdEmitters: ParticleEmitter[] = []
+
+    -- Clone the blood's ParticleEmitters onto the torso
+    for (const obj of BleedingEffects:GetChildren()) {
+        if (obj:IsA("ParticleEmitter")) {
+            const emitter = obj:Clone()
+            emitter.Name = "BloodVFX"
+            emitter.Parent = torso
+            createdEmitters:push(emitter)
+        }
+    }
+
+    -- Damage + countdown loop
+    task.spawn(() => {
+        while (bleedValue.Parent and bleedValue.Value > 0 and humanoid.Health > 0) {
+            humanoid:TakeDamage(DAMAGE_AMOUNT)
+            bleedValue.Value -= DAMAGE_INTERVAL
+            task.wait(DAMAGE_INTERVAL)
+        }
+
+        -- Cleanup after duration ends
+        if (bleedValue.Parent) {
+            task.wait(1)
+
+            for (const emitter of createdEmitters) {
+                task.spawn(() => {
+                    emitter.Enabled = false
+                    task.wait(2)
+                    emitter:Destroy()
+                })
+            }
+
+            bleedValue:Destroy()
+        }
+    })
+}
+
+-- Monitor character
+function monitorCharacter(character: Instance) {
+    const status = character:WaitForChild("Status", 5)
+    if (not status) return
+
+    status.ChildAdded:Connect(child => {
+        if (child:IsA("NumberValue") and child.Name == "Bleeding") applyBleeding(character, child)
+    })
+}
+
+-- Player handling
+Players.PlayerAdded:Connect(player => {
+    player.CharacterAdded:Connect(character => monitorCharacter(character))
+})
+
+-- Players already in-game
+for (const player of Players:GetPlayers()) {
+    if (player.Character) monitorCharacter(player.Character)
+}

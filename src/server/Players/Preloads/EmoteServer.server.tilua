@@ -1,0 +1,241 @@
+-- Plays emotes on the server (so everyone sees and hears them).
+-- Client -> server: "Emote" ("Play", emoteName) | ("Cancel")
+-- Server -> client: "EmoteState" ("Started", emoteName) | ("Ended")
+
+import Emotes from "../../../shared/Data/Emotes"
+import { Assets } from "../../../shared/Assets"
+
+const Players = game:GetService("Players")
+
+function recolorModelToPart(model: Instance, sourcePart: BasePart) {
+    for (const obj of model:GetDescendants()) {
+        if (obj:IsA("BasePart")) {
+            obj.Color = sourcePart.Color
+            obj.Material = sourcePart.Material
+        }
+    }
+}
+
+function attachFingers(player: Player) {
+    const character = player.Character
+    if (not character) return
+
+    const leftArm = character:FindFirstChild<BasePart>("Left Arm") ?? character:FindFirstChild<BasePart>("LeftUpperArm")
+    const rightArm = character:FindFirstChild<BasePart>("Right Arm") ?? character:FindFirstChild<BasePart>("RightUpperArm")
+    if (not leftArm or not rightArm) return
+
+    const fingersFolder = Assets:FindFirstChild("___sharedassets_rigs")?:FindFirstChild("fingers")
+    if (not fingersFolder) return
+
+    const leftHandleTemplate = fingersFolder:FindFirstChild("LeftHandle")
+    const rightHandleTemplate = fingersFolder:FindFirstChild("RightHandle")
+    if (not leftHandleTemplate or not rightHandleTemplate) return
+
+    -- Clone handles
+    const leftHandle = leftHandleTemplate:Clone()
+    const rightHandle = rightHandleTemplate:Clone()
+
+    leftHandle.Name = "EmoteLeftHandle"
+    rightHandle.Name = "EmoteRightHandle"
+
+    leftHandle.Parent = character
+    rightHandle.Parent = character
+
+    recolorModelToPart(leftHandle, leftArm)
+    recolorModelToPart(rightHandle, rightArm)
+
+    -- Motor6D for left arm
+    const leftMotor = Instance.new("Motor6D")
+    leftMotor.Name = "EmoteLeftFingerMotor"
+    leftMotor.Part0 = leftArm
+    leftMotor.Part1 = leftHandle:WaitForChild<BasePart>("LeftHandleMain")
+    leftMotor.C0 = CFrame.new(0, -0.775, 0)
+    leftMotor.Parent = leftArm
+
+    -- Motor6D for right arm
+    const rightMotor = Instance.new("Motor6D")
+    rightMotor.Name = "EmoteRightFingerMotor"
+    rightMotor.Part0 = rightArm
+    rightMotor.Part1 = rightHandle:WaitForChild<BasePart>("RightHandleMain")
+    rightMotor.C0 = CFrame.new(0, -0.775, 0)
+    rightMotor.Parent = rightArm
+}
+
+-- State, per player
+const tracks: { [Player]: AnimationTrack } = {}
+const trackConns: { [Player]: RBXScriptConnection } = {}
+const sounds: { [Player]: Sound } = {}
+const soundConns: { [Player]: RBXScriptConnection } = {}
+const healthConns: { [Player]: RBXScriptConnection } = {}
+const lastHealth: { [Player]: number } = {}
+
+function currentTrack(player: Player): AnimationTrack | nil {
+    return tracks[player]
+}
+
+function cleanupForPlayer(player: Player) {
+    -- Disconnect the humanoid health listener
+    const healthConn = healthConns[player]
+    if (healthConn) {
+        healthConn:Disconnect()
+        healthConns[player] = nil
+    }
+    lastHealth[player] = nil
+
+    -- Stop the animation track
+    const track = tracks[player]
+    if (track) {
+        const conn = trackConns[player]
+        if (conn) {
+            conn:Disconnect()
+            trackConns[player] = nil
+        }
+        pcall(() => track:Stop(0))
+        tracks[player] = nil
+    }
+
+    -- Stop and destroy the sound
+    const sound = sounds[player]
+    if (sound) {
+        const conn = soundConns[player]
+        if (conn) {
+            conn:Disconnect()
+            soundConns[player] = nil
+        }
+        pcall(() => sound:Stop())
+        if (sound.Parent) sound:Destroy()
+        sounds[player] = nil
+    }
+
+    const character = player.Character
+    if (character) {
+        -- Remove the BoolValue tag in the character
+        const tag = character:FindFirstChild("PlayerIsEmoting")
+        if (tag) tag:Destroy()
+
+        for (const v of character:GetChildren()) {
+            if (v.Name == "EmoteLeftHandle" or v.Name == "EmoteRightHandle") v:Destroy()
+        }
+
+        for (const limb of character:GetChildren()) {
+            if (limb:IsA("BasePart")) {
+                limb:FindFirstChild("EmoteLeftFingerMotor")?:Destroy()
+                limb:FindFirstChild("EmoteRightFingerMotor")?:Destroy()
+            }
+        }
+    }
+}
+
+function stopEmote(player: Player) {
+    cleanupForPlayer(player)
+
+    -- Inform the client
+    if (player.Parent) bridge.sendTo(player, "EmoteState", "Ended")
+}
+
+bridge.onServer("Emote", (player: Player, action: unknown, emoteName: unknown) => {
+    if (action == "Play") {
+        if (typeof emoteName ~= "string") return
+
+        const character = player.Character
+        if (not character) return
+        const humanoid = character:FindFirstChildOfClass("Humanoid")
+        if (not humanoid) return
+
+        const data = Emotes[emoteName]
+        if (not data) return
+
+        if (data.HasFingers == true) attachFingers(player)
+
+        -- If already emoting, stop the previous emote
+        if (character:FindFirstChild("PlayerIsEmoting")) stopEmote(player)
+
+        -- Create the tag
+        const tag = Instance.new("BoolValue")
+        tag.Name = "PlayerIsEmoting"
+        tag.Value = true
+        tag.Parent = character
+
+        -- Taking damage cancels the emote
+        lastHealth[player] = humanoid.Health
+        healthConns[player] = humanoid.HealthChanged:Connect(newHealth => {
+            const last = lastHealth[player]
+            if (last and newHealth < last) stopEmote(player)
+            lastHealth[player] = newHealth
+        })
+
+        -- Play the animation (server-side)
+        const anim = Instance.new("Animation")
+        anim.Name = "EmoteAnimation"
+        anim.AnimationId = "rbxassetid://" + tostring(data.AnimationId)
+
+        const loaded = pcall(() => humanoid:LoadAnimation(anim))
+        if (loaded.success and loaded.data) {
+            const track = loaded.data
+            tracks[player] = track
+
+            -- When the animation ends, only the animation stops, not the sound
+            trackConns[player] = track.Stopped:Connect(() => {
+                if (tracks[player] == track) {
+                    pcall(() => track:Stop())
+                    tracks[player] = nil
+                }
+            })
+
+            pcall(() => track:Play(0))
+        }
+
+        -- Play music server-side (others can hear)
+        if (data.HasMusic and data.MusicId) {
+            const head = character:FindFirstChild("Head") ?? character
+
+            const sound = Instance.new("Sound")
+            sound.Name = "EmoteSound"
+            sound.SoundId = "rbxassetid://" + tostring(data.MusicId)
+            sound.Volume = tonumber(data.MusicVolume) ?? 1
+            sound.RollOffMinDistance = 30
+            sound.RollOffMaxDistance = 30
+            sound.Looped = false
+            sound.Parent = head
+
+            -- Apply the MusicStart offset
+            if (data.MusicStart) sound.TimePosition = data.MusicStart
+
+            pcall(() => sound:Play())
+            sounds[player] = sound
+
+            const playingTrack = currentTrack(player)
+            if (playingTrack and playingTrack.Looped) sound.Looped = true
+
+            const musicEnd = data.MusicEnd
+            if (musicEnd and not sound.Looped) {
+                task.spawn(() => {
+                    while (sound.IsPlaying and sound.TimePosition < musicEnd) {
+                        task.wait()
+                    }
+                    if (sound.TimePosition >= musicEnd) {
+                        pcall(() => sound:Stop())
+                        stopEmote(player)
+                    }
+                })
+            } elseif (not sound.Looped) {
+                soundConns[player] = sound.Ended:Connect(() => stopEmote(player))
+            }
+        }
+
+        -- Tell the client we started
+        bridge.sendTo(player, "EmoteState", "Started", emoteName)
+
+    } elseif (action == "Cancel") {
+        stopEmote(player)
+    }
+})
+
+Players.PlayerRemoving:Connect(player => cleanupForPlayer(player))
+
+Players.PlayerAdded:Connect(player => {
+    player.CharacterAdded:Connect(character => {
+        const humanoid = character:WaitForChild<Humanoid>("Humanoid")
+        humanoid.Died:Connect(() => stopEmote(player))
+    })
+})

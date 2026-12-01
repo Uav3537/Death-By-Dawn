@@ -1,0 +1,38 @@
+-- Gives every character / rig a "Status" folder that status effects are added to.
+
+const Players = game:GetService("Players")
+
+function addStatusFolder(character: Instance) {
+    if (not character:IsA("Model")) return
+
+    -- Make sure it's actually a character/rig
+    if (not character:FindFirstChildOfClass("Humanoid")) return
+
+    -- Don't create it twice
+    if (character:FindFirstChild("Status")) return
+
+    const statusFolder = Instance.new("Folder")
+    statusFolder.Name = "Status"
+    statusFolder.Parent = character
+}
+
+-- Players
+Players.PlayerAdded:Connect(player => {
+    player.CharacterAdded:Connect(character => addStatusFolder(character))
+    if (player.Character) addStatusFolder(player.Character)
+})
+
+-- Existing players when the script starts
+for (const player of Players:GetPlayers()) {
+    if (player.Character) addStatusFolder(player.Character)
+}
+
+-- NPCs / rigs already in Workspace
+for (const object of workspace:GetDescendants()) {
+    if (object:IsA("Model") and object:FindFirstChildOfClass("Humanoid")) addStatusFolder(object)
+}
+
+-- NPCs / rigs added later
+workspace.DescendantAdded:Connect(object => {
+    if (object:IsA("Model") and object:FindFirstChildOfClass("Humanoid")) addStatusFolder(object)
+})

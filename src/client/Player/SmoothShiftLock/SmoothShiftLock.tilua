@@ -1,0 +1,237 @@
+-- Smooth shift lock (originally by coolcapidog): Ctrl toggles a locked,
+-- offset camera with the character turning towards it. Blocked while the
+-- HumanoidRootPart is anchored.
+--
+-- Other client code can call toggleShiftLock / editConfig (these replace the
+-- ToggleShiftLock / EditConfig BindableEvents) and listen to shiftLockToggled.
+
+import Maid from "./Utils/Maid"
+import Signal from "./Utils/Signal"
+import Spring from "./Utils/Spring"
+
+const Players = game:GetService("Players")
+const RunService = game:GetService("RunService")
+const UserInputService = game:GetService("UserInputService")
+
+const LocalPlayer = Players.LocalPlayer
+
+type Config = {
+    CHARACTER_SMOOTH_ROTATION: boolean,
+    MANUALLY_TOGGLEABLE: boolean,
+    CHARACTER_ROTATION_SPEED: number,
+    TRANSITION_SPRING_DAMPER: number,
+    CAMERA_TRANSITION_IN_SPEED: number,
+    CAMERA_TRANSITION_OUT_SPEED: number,
+    LOCKED_CAMERA_OFFSET: Vector3,
+    LOCKED_MOUSE_ICON: string,
+    SHIFT_LOCK_KEYBINDS: Enum.KeyCode[],
+}
+
+const config: Config = {
+    CHARACTER_SMOOTH_ROTATION: true,
+    MANUALLY_TOGGLEABLE: true,
+    CHARACTER_ROTATION_SPEED: 10,
+    TRANSITION_SPRING_DAMPER: 0.5,
+    CAMERA_TRANSITION_IN_SPEED: 50,
+    CAMERA_TRANSITION_OUT_SPEED: 10,
+    LOCKED_CAMERA_OFFSET: Vector3.new(1.75, 0.25, 0),
+    LOCKED_MOUSE_ICON: "rbxasset://textures/MouseLockedCursor.png",
+    SHIFT_LOCK_KEYBINDS: [Enum.KeyCode.LeftControl, Enum.KeyCode.RightControl],
+}
+
+let ENABLED = false
+
+-- Prevents Shift Lock from being enabled while HRP is anchored.
+let shiftLockBlocked = false
+
+const maid = Maid.new()
+
+export const shiftLockToggled = Signal.new<[boolean]>()
+
+class Controller {
+    Character: Model
+    RootPart: BasePart
+    Humanoid: Humanoid
+    Head: BasePart
+    Camera: Camera
+    connectionsMaid: Maid
+    camOffsetSpring: Spring
+
+    constructor(character: Model) {
+        this.Character = character
+        this.RootPart = character:WaitForChild<BasePart>("HumanoidRootPart")
+        this.Humanoid = character:WaitForChild<Humanoid>("Humanoid")
+        this.Head = character:WaitForChild<BasePart>("Head")
+
+        const camera = workspace.CurrentCamera
+        if (not camera) error("No CurrentCamera")
+        this.Camera = camera
+
+        this.connectionsMaid = Maid.new()
+        this.camOffsetSpring = Spring.new(Vector3.new(0, 0, 0))
+        this.camOffsetSpring.Damper = config.TRANSITION_SPRING_DAMPER
+    }
+
+    function start() {
+        --// Shift Lock keybind
+        this.connectionsMaid:giveTask(UserInputService.InputBegan:Connect((input, gpe) => {
+            if (gpe or not config.MANUALLY_TOGGLEABLE) return
+
+            -- Do not allow Shift Lock while HRP is anchored.
+            if (shiftLockBlocked or this.RootPart.Anchored) return
+
+            for (const keyBind of config.SHIFT_LOCK_KEYBINDS) {
+                if (input.KeyCode == keyBind and this.Humanoid.Health ~= 0) {
+                    this:toggleShiftLock(not ENABLED)
+                }
+            }
+        }))
+
+        --// Main RenderStepped
+        this.connectionsMaid:giveTask(RunService.RenderStepped:Connect(() => {
+            if (not this.RootPart.Parent) return
+
+            -- FORCE SHIFT LOCK OFF WHEN HRP IS ANCHORED
+            if (this.RootPart.Anchored) {
+                -- Only once, when it becomes anchored.
+                if (not shiftLockBlocked) {
+                    shiftLockBlocked = true
+                    if (ENABLED) this:toggleShiftLock(false)
+                }
+            } else {
+                -- HRP is no longer anchored, so Shift Lock can be used again.
+                shiftLockBlocked = false
+            }
+
+            if (this.Head.LocalTransparencyModifier > 0.6) return
+
+            const camCF = this.Camera.CFrame
+            const distance = (this.Head.Position - camCF.Position).Magnitude
+
+            if (distance > 1) {
+                this.Camera.CFrame = this.Camera.CFrame * CFrame.new(this.camOffsetSpring.Position)
+
+                if (ENABLED and UserInputService.MouseBehavior ~= Enum.MouseBehavior.LockCenter) {
+                    this:setMouseState(ENABLED)
+                }
+            }
+        }))
+
+        --// Died
+        this.connectionsMaid:giveTask(this.Humanoid.Died:Connect(() => {
+            this:characterDiedOrRemoved()
+        }))
+
+        --// Character removing
+        this.connectionsMaid:giveTask(LocalPlayer.CharacterRemoving:Connect(() => {
+            this:characterDiedOrRemoved()
+        }))
+    }
+
+    -- Toggle request from other code (was the ToggleShiftLock BindableEvent)
+    function requestToggle(toggle: boolean) {
+        if (this.Humanoid.Health ~= 0) {
+            -- Block external attempts to enable Shift Lock while anchored.
+            if (toggle and (shiftLockBlocked or this.RootPart.Anchored)) return
+            this:toggleShiftLock(toggle)
+        }
+    }
+
+    function characterDiedOrRemoved() {
+        this:toggleShiftLock(false)
+        this.connectionsMaid:destroy()
+        maid:doCleaning()
+        if (current == this) current = nil
+    }
+
+    function setMouseState(enable: boolean) {
+        UserInputService.MouseBehavior = enable ? Enum.MouseBehavior.LockCenter : Enum.MouseBehavior.Default
+    }
+
+    function setMouseIcon(enable: boolean) {
+        UserInputService.MouseIcon = enable ? config.LOCKED_MOUSE_ICON : ""
+    }
+
+    function transitionLockOffset(enable: boolean) {
+        if (enable) {
+            this.camOffsetSpring.Speed = config.CAMERA_TRANSITION_IN_SPEED
+            this.camOffsetSpring.Target = config.LOCKED_CAMERA_OFFSET
+        } else {
+            this.camOffsetSpring.Speed = config.CAMERA_TRANSITION_OUT_SPEED
+            this.camOffsetSpring.Target = Vector3.new(0, 0, 0)
+        }
+    }
+
+    function toggleShiftLock(enable: boolean) {
+        -- PREVENT SHIFT LOCK FROM BEING ENABLED WHILE ANCHORED
+        if (enable and this.RootPart.Anchored) return
+        if (enable and shiftLockBlocked) return
+
+        ENABLED = enable
+
+        this:setMouseState(ENABLED)
+        this:setMouseIcon(ENABLED)
+        this:transitionLockOffset(ENABLED)
+
+        if (ENABLED) {
+            maid:giveTask(RunService.RenderStepped:Connect(delta => {
+                this.Humanoid.AutoRotate = not ENABLED
+
+                if (ENABLED) {
+                    -- Safety check in case the HRP becomes anchored between frames.
+                    if (this.RootPart.Anchored) {
+                        shiftLockBlocked = true
+                        this:toggleShiftLock(false)
+                        return
+                    }
+
+                    if (not this.Humanoid.Sit) {
+                        const [, y] = this.Camera.CFrame:ToOrientation()
+                        const goal = CFrame.new(this.RootPart.Position) * CFrame.Angles(0, y, 0)
+
+                        if (config.CHARACTER_SMOOTH_ROTATION) {
+                            this.RootPart.CFrame = this.RootPart.CFrame:Lerp(goal, delta * 5 * config.CHARACTER_ROTATION_SPEED)
+                        } else {
+                            this.RootPart.CFrame = goal
+                        }
+                    }
+                }
+
+                if (not ENABLED) maid:destroy()
+            }))
+        }
+
+        shiftLockToggled:fire(ENABLED)
+    }
+}
+
+let current: Controller | nil = nil
+
+function characterAdded() {
+    const character = LocalPlayer.Character ?? LocalPlayer.CharacterAdded:Wait()
+    const controller = Controller.new(character)
+    current = controller
+    controller:start()
+}
+
+export function isEnabled(): boolean {
+    return ENABLED
+}
+
+-- Turns shift lock on or off from other client code.
+export function toggleShiftLock(toggle: boolean) {
+    current?:requestToggle(toggle)
+}
+
+-- Changes one config value from other client code.
+export function editConfig<K extends keyof Config>(key: K, value: Config[K]) {
+    if (config[key] ~= nil) config[key] = value
+}
+
+export function init() {
+    if (LocalPlayer.Character) task.spawn(characterAdded)
+
+    LocalPlayer.CharacterAdded:Connect(() => {
+        task.spawn(characterAdded)
+    })
+}

@@ -1,0 +1,471 @@
+-- Baldi: Slap (a short physics dash, then hitboxes when a survivor is near)
+
+import { onAbility } from "../AbilityService"
+
+const Debris = game:GetService("Debris")
+const RunService = game:GetService("RunService")
+
+--// DASH SETTINGS
+const DASH_DISTANCE = 10
+const DASH_DURATION = 0.1
+
+const VICTIM_DETECTION_DISTANCE = 30
+
+--// HITBOX SETTINGS
+const HITBOX_COUNT = 20
+const HITBOX_SIZE = Vector3.new(10, 10, 10)
+
+const SPEED_DISTANCE_MULTIPLIER = 0.15
+
+const FRONT_REACH_SCALE = 1
+const SIDE_REACH_SCALE = 0.45
+const BACK_REACH_SCALE = 0.45
+
+const HITBOX_LIFETIME = 0.01
+const HITBOX_UPDATE_RATE = 0
+
+const DAMAGE = 20
+
+--// FINISHER SETTINGS
+const FINISHER_DISTANCE = 5
+const FINISHER_FLING_FORCE = 160
+const FINISHER_UPWARD_FORCE = 40
+
+-- "Front" = victim's front faces the attacker, "Back" = victim's back does
+const VICTIM_FACING: string = "Front"
+
+const RED_COLOR = Color3.fromRGB(255, 0, 0)
+const GREEN_COLOR = Color3.fromRGB(0, 255, 0)
+
+const SurvivorsFolder = workspace:WaitForChild("Players"):WaitForChild("Survivors")
+
+--// ATTACK DEBOUNCE
+const attackingCharacters: { [Model]: boolean } = {}
+
+--// CREATE HITBOX
+function createHitbox(position: Vector3, rotation: CFrame): Part {
+    const hitbox = Instance.new("Part")
+
+    hitbox.Name = "PunchHitbox"
+    hitbox.Size = HITBOX_SIZE
+    hitbox.Color = RED_COLOR
+    hitbox.Material = Enum.Material.ForceField
+
+    hitbox.Transparency = 0
+    hitbox.CanCollide = false
+    hitbox.CanTouch = true
+    hitbox.CanQuery = true
+    hitbox.Anchored = true
+
+    hitbox.CFrame = CFrame.new(position) * rotation
+
+    const hitboxesFolder = workspace:FindFirstChild("Visuals")?:FindFirstChild("Hitboxes")
+    hitbox.Parent = hitboxesFolder ?? workspace
+
+    return hitbox
+}
+
+--// LOAD ANIMATION
+function loadAnimationFromFolder(animationSourceCharacter: Model, playingCharacter: Model, animationName: string): AnimationTrack | nil {
+    const humanoid = playingCharacter:FindFirstChildOfClass("Humanoid")
+    if (not humanoid) return nil
+
+    const animations = animationSourceCharacter:FindFirstChild("Configuration")?:FindFirstChild("Animations")
+    if (not animations) return nil
+
+    const animation = animations:FindFirstChild(animationName)
+    if (not animation or not animation:IsA("Animation")) {
+        warn("Could not find animation:", animationName)
+        return nil
+    }
+
+    let animator = humanoid:FindFirstChildOfClass("Animator")
+    if (not animator) {
+        const created = Instance.new("Animator")
+        created.Parent = humanoid
+        animator = created
+    }
+
+    return animator:LoadAnimation(animation)
+}
+
+--// PLAY PUNCH HIT SOUND
+function playHitSound(character: Model) {
+    const sound = character:FindFirstChild("HumanoidRootPart")?:FindFirstChild("PunchHit")
+    if (sound and sound:IsA("Sound")) sound:Play()
+}
+
+--// PLAY RANDOM KILL VOICE LINE
+function playRandomKillVoiceLine(character: Model) {
+    const head = character:FindFirstChild("Head")
+    if (not head) return
+
+    const killVoicelines: Sound[] = []
+    for (const object of head:GetChildren()) {
+        if (object:IsA("Sound") and string.match(object.Name, "^kill%d+$")) {
+            killVoicelines:push(object)
+        }
+    }
+
+    if (killVoicelines.length == 0) return
+
+    for (const object of head:GetChildren()) {
+        if (object:IsA("Sound")) object:Stop()
+    }
+
+    killVoicelines[math.random(1, killVoicelines.length)]:Play()
+}
+
+--// GET FINISHER POSITION
+function getVictimRelativeCFrame(): CFrame {
+    if (VICTIM_FACING == "Front") {
+        return CFrame.new(0, 0, -FINISHER_DISTANCE) * CFrame.Angles(0, math.rad(180), 0)
+    } elseif (VICTIM_FACING == "Back") {
+        return CFrame.new(0, 0, -FINISHER_DISTANCE)
+    }
+    warn("Invalid VICTIM_FACING setting")
+    return CFrame.new(0, 0, -FINISHER_DISTANCE)
+}
+
+--// PERFORM FINISHER
+function performFinisher(attackerCharacter: Model, victimCharacter: Model, victimHumanoid: Humanoid) {
+    const attackerHumanoid = attackerCharacter:FindFirstChildOfClass("Humanoid")
+    const attackerHRP = attackerCharacter:FindFirstChild<BasePart>("HumanoidRootPart")
+    const victimHRP = victimCharacter:FindFirstChild<BasePart>("HumanoidRootPart")
+
+    if (not attackerHumanoid or not attackerHRP or not victimHRP) return
+    if (attackerHumanoid.Health <= 0 or victimHumanoid.Health <= 0) return
+
+    victimHumanoid.Health = 0.1
+
+    const oldAttackerAutoRotate = attackerHumanoid.AutoRotate
+    const oldVictimAutoRotate = victimHumanoid.AutoRotate
+
+    attackerHumanoid.AutoRotate = false
+    victimHumanoid.AutoRotate = false
+
+    attackerHRP.AssemblyLinearVelocity = Vector3.zero
+    attackerHRP.AssemblyAngularVelocity = Vector3.zero
+
+    victimHRP.AssemblyLinearVelocity = Vector3.zero
+    victimHRP.AssemblyAngularVelocity = Vector3.zero
+
+    const relativeCFrame = getVictimRelativeCFrame()
+
+    victimHRP.CFrame = attackerHRP.CFrame * relativeCFrame
+
+    attackerHRP.Anchored = true
+
+    const finisherWeld = Instance.new("Weld")
+    finisherWeld.Name = "FinisherWeld"
+    finisherWeld.Part0 = attackerHRP
+    finisherWeld.Part1 = victimHRP
+    finisherWeld.C0 = relativeCFrame
+    finisherWeld.C1 = CFrame.identity
+    finisherWeld.Parent = attackerHRP
+
+    victimHRP.Anchored = false
+
+    const attackerTrack = loadAnimationFromFolder(attackerCharacter, attackerCharacter, "FinisherAttacker")
+    const victimTrack = loadAnimationFromFolder(attackerCharacter, victimCharacter, "FinisherVictim")
+
+    if (not attackerTrack or not victimTrack) {
+        finisherWeld:Destroy()
+
+        attackerHRP.Anchored = false
+        victimHRP.Anchored = false
+
+        attackerHumanoid.AutoRotate = oldAttackerAutoRotate
+        victimHumanoid.AutoRotate = oldVictimAutoRotate
+
+        if (attackerTrack) attackerTrack:Stop(0)
+        if (victimTrack) victimTrack:Stop(0)
+
+        return
+    }
+
+    attackerTrack:Play(0)
+    victimTrack:Play(0)
+
+    playRandomKillVoiceLine(attackerCharacter)
+
+    victimTrack.Ended:Wait()
+
+    if (finisherWeld.Parent) finisherWeld:Destroy()
+
+    if (victimHumanoid.Parent) victimHumanoid.Health = 0
+
+    if (attackerTrack.IsPlaying) attackerTrack:Stop(0)
+
+    if (attackerHRP.Parent) attackerHRP.Anchored = false
+    if (victimHRP.Parent) victimHRP.Anchored = false
+
+    if (attackerHumanoid.Parent) attackerHumanoid.AutoRotate = oldAttackerAutoRotate
+    if (victimHumanoid.Parent) victimHumanoid.AutoRotate = oldVictimAutoRotate
+
+    if (victimHRP.Parent and attackerHRP.Parent) {
+        const flingDirection = attackerHRP.CFrame.LookVector
+        victimHRP.AssemblyLinearVelocity = (flingDirection * FINISHER_FLING_FORCE) + Vector3.new(0, FINISHER_UPWARD_FORCE, 0)
+    }
+}
+
+--// FIND VICTIM INSIDE HITBOX
+function findVictim(hitbox: BasePart, attackingCharacter: Model): [Model, Humanoid] | nil {
+    for (const part of workspace:GetPartsInPart(hitbox)) {
+        const model = part:FindFirstAncestorOfClass("Model")
+
+        if (model and model ~= attackingCharacter and model:IsDescendantOf(SurvivorsFolder)) {
+            const humanoid = model:FindFirstChildOfClass("Humanoid")
+            if (humanoid and humanoid.Health > 0) return [model, humanoid]
+        }
+    }
+    return nil
+}
+
+--// FIND NEARBY SURVIVORS
+function hasNearbyVictim(character: Model, hrp: BasePart): boolean {
+    for (const survivor of SurvivorsFolder:GetChildren()) {
+        if (survivor ~= character) {
+            const humanoid = survivor:FindFirstChildOfClass("Humanoid")
+            const survivorHRP = survivor:FindFirstChild<BasePart>("HumanoidRootPart")
+
+            if (humanoid and survivorHRP and humanoid.Health > 0) {
+                const distance = (survivorHRP.Position - hrp.Position).Magnitude
+                if (distance <= VICTIM_DETECTION_DISTANCE) return true
+            }
+        }
+    }
+    return false
+}
+
+--// PLAY BALDI SLAP BILLBOARD ANIMATION
+function playBaldiSlapAnimation(character: Model) {
+    const hrp = character:FindFirstChild("HumanoidRootPart")
+    if (not hrp) return
+
+    const billboard = hrp:FindFirstChild("BaldiSlap")
+    if (not billboard) {
+        warn("BaldiSlap BillboardGui not found inside HumanoidRootPart")
+        return
+    }
+
+    -- Frames 0..4, kept by number
+    const frames: { [number]: GuiObject } = {}
+
+    for (i = 0, 4) {
+        const frame = billboard:FindFirstChild(tostring(i))
+        if (frame and frame:IsA("GuiObject")) {
+            frame.Visible = false
+            frames[i] = frame
+        }
+    }
+
+    task.spawn(() => {
+        for (i = 0, 4) {
+            -- Hide all previous frames.
+            for (const [, frame] of pairs(frames)) {
+                frame.Visible = false
+            }
+
+            -- Show current frame.
+            const frame = frames[i]
+            if (frame) frame.Visible = true
+
+            task.wait(0.05)
+        }
+
+        -- Keep the final frame visible.
+        for (i = 0, 3) {
+            const frame = frames[i]
+            if (frame) frame.Visible = false
+        }
+
+        const last = frames[4]
+        if (last) last.Visible = true
+    })
+}
+
+--// PLAY SLAP SOUND
+function playSlapSound(character: Model) {
+    const slapSound = character:FindFirstChild("HumanoidRootPart")?:FindFirstChild("Slap")
+    if (slapSound and slapSound:IsA("Sound")) {
+        slapSound.TimePosition = 0
+        slapSound:Play()
+    }
+}
+
+--// PERFORM PHYSICS DASH
+function performDash(character: Model): boolean {
+    const humanoid = character:FindFirstChildOfClass("Humanoid")
+    const hrp = character:FindFirstChild<BasePart>("HumanoidRootPart")
+
+    if (not humanoid or not hrp) return false
+    if (humanoid.Health <= 0) return false
+
+    -- The direction Baldi is facing, kept horizontal.
+    let direction = hrp.CFrame.LookVector
+    direction = Vector3.new(direction.X, 0, direction.Z)
+
+    if (direction.Magnitude <= 0) return false
+
+    direction = direction.Unit
+
+    const oldAutoRotate = humanoid.AutoRotate
+    const oldWalkSpeed = humanoid.WalkSpeed
+
+    humanoid.AutoRotate = false
+    humanoid.WalkSpeed = 0
+
+    -- Play the slap animation and sound.
+    playBaldiSlapAnimation(character)
+    playSlapSound(character)
+
+    -- Constant dash velocity.
+    const dashSpeed = DASH_DISTANCE / DASH_DURATION
+
+    const attachment = Instance.new("Attachment")
+    attachment.Name = "DashAttachment"
+    attachment.Parent = hrp
+
+    const dashVelocity = Instance.new("LinearVelocity")
+    dashVelocity.Name = "DashVelocity"
+    dashVelocity.Attachment0 = attachment
+    dashVelocity.RelativeTo = Enum.ActuatorRelativeTo.World
+    dashVelocity.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+    dashVelocity.VectorVelocity = direction * dashSpeed
+
+    -- Enough force to maintain the dash velocity.
+    dashVelocity.ForceLimitsEnabled = true
+    dashVelocity.ForceLimitMode = Enum.ForceLimitMode.Magnitude
+    dashVelocity.MaxForce = 1000000
+
+    dashVelocity.Parent = hrp
+
+    -- Maintain the dash direction.
+    const dashStart = os.clock()
+
+    while (os.clock() - dashStart < DASH_DURATION) {
+        if (not character.Parent or not hrp.Parent or humanoid.Health <= 0) break
+
+        dashVelocity.VectorVelocity = direction * dashSpeed
+
+        RunService.Heartbeat:Wait()
+    }
+
+    -- Remove the dash force.
+    if (dashVelocity.Parent) dashVelocity:Destroy()
+    if (attachment.Parent) attachment:Destroy()
+
+    -- Restore movement.
+    if (humanoid.Parent) {
+        humanoid.AutoRotate = oldAutoRotate
+        humanoid.WalkSpeed = oldWalkSpeed
+    }
+
+    return true
+}
+
+--// SPAWN HITBOXES
+function performHitboxes(character: Model) {
+    for (i = 1, HITBOX_COUNT) {
+        if (not character.Parent) break
+
+        const hrp = character:FindFirstChild<BasePart>("HumanoidRootPart")
+        if (not hrp) break
+
+        const currentVelocity = hrp.AssemblyLinearVelocity
+        const horizontalVelocity = Vector3.new(currentVelocity.X, 0, currentVelocity.Z)
+        const movementSpeed = horizontalVelocity.Magnitude
+
+        let movementDirection: Vector3
+
+        if (movementSpeed > 0.1) {
+            movementDirection = horizontalVelocity.Unit
+        } else {
+            const look = hrp.CFrame.LookVector
+            const flat = Vector3.new(look.X, 0, look.Z)
+            movementDirection = flat.Magnitude > 0 ? flat.Unit : Vector3.new(0, 0, -1)
+        }
+
+        const lookDirection = hrp.CFrame.LookVector
+        let flatLookDirection = Vector3.new(lookDirection.X, 0, lookDirection.Z)
+
+        if (flatLookDirection.Magnitude > 0) {
+            flatLookDirection = flatLookDirection.Unit
+        } else {
+            flatLookDirection = Vector3.new(0, 0, -1)
+        }
+
+        const facingDot = movementDirection:Dot(flatLookDirection)
+
+        let reachScale: number
+
+        if (facingDot >= 0) {
+            reachScale = SIDE_REACH_SCALE + (FRONT_REACH_SCALE - SIDE_REACH_SCALE) * facingDot
+        } else {
+            reachScale = BACK_REACH_SCALE + (SIDE_REACH_SCALE - BACK_REACH_SCALE) * (facingDot + 1)
+        }
+
+        const distance = movementSpeed * SPEED_DISTANCE_MULTIPLIER * reachScale
+
+        const spawnPosition = hrp.Position + movementDirection * distance
+        const rotationOnly = hrp.CFrame - hrp.Position
+
+        const hitbox = createHitbox(spawnPosition, rotationOnly)
+
+        const victim = findVictim(hitbox, character)
+
+        if (victim) {
+            const [victimCharacter, victimHumanoid] = victim
+
+            hitbox.Color = GREEN_COLOR
+
+            if (victimHumanoid.Health <= DAMAGE) {
+                task.spawn(() => performFinisher(character, victimCharacter, victimHumanoid))
+            } else {
+                playHitSound(character)
+                victimHumanoid:TakeDamage(DAMAGE)
+            }
+
+            Debris:AddItem(hitbox, HITBOX_LIFETIME)
+
+            break
+        }
+
+        Debris:AddItem(hitbox, HITBOX_LIFETIME)
+
+        task.wait(HITBOX_UPDATE_RATE)
+    }
+}
+
+--// MAIN DASH ATTACK
+function performSlap(player: Player, character: Model) {
+    if (attackingCharacters[character]) return
+
+    attackingCharacters[character] = true
+
+    const humanoid = character:FindFirstChildOfClass("Humanoid")
+    const hrp = character:FindFirstChild("HumanoidRootPart")
+
+    if (not humanoid or not hrp or humanoid.Health <= 0) {
+        attackingCharacters[character] = nil
+        return
+    }
+
+    -- Dash forward first.
+    if (not performDash(character)) {
+        attackingCharacters[character] = nil
+        return
+    }
+
+    -- Only spawn hitboxes when a survivor is nearby.
+    const rootAfterDash = character:FindFirstChild<BasePart>("HumanoidRootPart")
+
+    if (rootAfterDash and hasNearbyVictim(character, rootAfterDash)) {
+        performHitboxes(character)
+    }
+
+    attackingCharacters[character] = nil
+}
+
+onAbility("Slap", performSlap)

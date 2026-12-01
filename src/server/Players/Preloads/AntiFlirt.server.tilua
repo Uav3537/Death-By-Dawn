@@ -1,0 +1,109 @@
+-- Kicks players whose chat matches banned words or flirting patterns, and
+-- announces it to everyone ("AnnounceKick" bridge message).
+
+const Players = game:GetService("Players")
+
+const bannedWords = [
+    "mommy", "daddy", "fuck", "bitch", "shit", "ass", "sex", "nigg", "wtf", "idfc", "noob",
+]
+
+const flirtPatterns = [
+    "i love you",
+    "love you",
+    "be mine",
+    "kiss me",
+    "marry me",
+    "you're mine",
+    "ur mine",
+    "i want you",
+    "date me",
+]
+
+const replacements: { [string]: string } = {
+    "0": "o", "1": "i", "3": "e", "4": "a",
+    "5": "s", "7": "t", "@": "a", "$": "s",
+}
+
+function normalizeText(input: string): string {
+    let text = tostring(input):lower()
+
+    for (const [k, v] of pairs(replacements)) {
+        text = text:gsub(k, v)
+    }
+
+    text = text:gsub("[^%w%s]", "")
+    text = text:gsub("(.)%1+", "%1")
+    text = text:gsub("%s+", " ")
+
+    const trimmed = text:match("^%s*(.-)%s*$")
+    if (trimmed) text = trimmed[1]
+
+    return text
+}
+
+function similarity(a: string, b: string): number {
+    let matches = 0
+    const len = math.max(a.length, b.length)
+
+    for (i = 1, math.min(a.length, b.length)) {
+        if (a:sub(i, i) == b:sub(i, i)) matches += 1
+    }
+
+    return matches / len
+}
+
+function detectBadWords(normal: string): string | nil {
+    for (const bad of bannedWords) {
+        if (normal:find(bad, 1, true)) return bad
+
+        for (const [word] of normal:gmatch("%w+")) {
+            if (similarity(word, bad) > 0.8) return bad + " (fuzzy)"
+        }
+    }
+
+    if (normal:match("%f[%a]ni[%a]*") and normal.length <= 6) return "slur fragment"
+
+    return nil
+}
+
+function detectFlirting(normal: string): string | nil {
+    for (const phrase of flirtPatterns) {
+        if (normal:find(phrase, 1, true)) return phrase
+    }
+
+    if (normal:match("i%s*love%s*%w+")) return "love pattern"
+    if (normal:match("can%s*i%s*have%s*you")) return "possessive flirt"
+
+    return nil
+}
+
+function onPlayerChatted(player: Player, message: string) {
+    if (message == "") return
+
+    const normal = normalizeText(message)
+
+    const badWord = detectBadWords(normal)
+    const flirtWord = detectFlirting(normal)
+
+    if (badWord or flirtWord) {
+        const reason = badWord ?? flirtWord
+
+        const announcement = string.format('%s was kicked for: "%s"', player.Name, message)
+        bridge.sendAll("AnnounceKick", announcement)
+
+        warn(string.format("[AdvancedFilter] %s kicked | reason: %s | msg: %q", player.Name, tostring(reason), message))
+
+        player:Kick("S̴I̸N̷N̵E̵R̶.̸")
+    }
+}
+
+function onPlayerAdded(player: Player) {
+    player.Chatted:Connect(msg => {
+        const result = pcall(onPlayerChatted, player, msg)
+        if (not result.success) warn("Chat error:", result.error)
+    })
+}
+
+for (const player of Players:GetPlayers()) onPlayerAdded(player)
+
+Players.PlayerAdded:Connect(onPlayerAdded)

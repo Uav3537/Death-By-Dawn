@@ -1,0 +1,41 @@
+import type { CharacterInfo } from "./Types"
+
+const Survivors: { [string]: CharacterInfo } = {
+    Somedude778: {
+        Price: 500,
+        Name: "Somedude778",
+        Quote: "What? it's just some dude bro.",
+        ImageAsset: "rbxassetid://115831821787081",
+    },
+    Noob: {
+        Starter: true,
+        Name: "Noob",
+        Quote: "What? it's just some dude bro.",
+        ImageAsset: "rbxassetid://115831821787081",
+    },
+    Ash: {
+        Price: 700,
+        Name: "Ash",
+        Quote: "I couldn't protect him then... but I won't fail again.",
+        PurchaseQuote: "Conbi... I'm still here.",
+        ImageAsset: "rbxassetid://89598231601537",
+    },
+    Gouki: {
+        Price: 999,
+        Name: "Akuma",
+        DeveloperExclusive: true,
+        Quote: "You stand before the power of the Satsui no Hado... show me if your strength has meaning.",
+        PurchaseQuote: "Do not disappoint me.",
+        ImageAsset: "rbxassetid://3993945380",
+    },
+    KJ: {
+        Price: 999,
+        Name: "KJ",
+        DeveloperExclusive: true,
+        Quote: "Isn't it kill KJ day?!",
+        PurchaseQuote: "I'm getting sick of this.",
+        ImageAsset: "rbxassetid://18267579904",
+    },
+}
+
+export default Survivors

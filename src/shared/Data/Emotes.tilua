@@ -1,0 +1,59 @@
+import type { EmoteInfo } from "./Types"
+
+const Emotes: { [string]: EmoteInfo } = {
+    Subterbaldi: {
+        Description: "SOON I'LL GRADE, YOUR FATE! YOUR. MIND!!!!!! I shall receive.",
+        DevExclusive: true,
+        AnimationId: "121295300977671",
+        HasFingers: true,
+        HasMusic: true,
+        MusicId: "71833420441993",
+        MusicVolume: 1,
+        MusicStart: 1,
+    },
+    "Car Shearer": {
+        Description: "We do alil Car Shearer",
+        DevExclusive: false,
+        AnimationId: "121424274801708",
+        HasMusic: false,
+    },
+    Laugh: {
+        Description: "Taunt em",
+        DevExclusive: false,
+        AnimationId: "127405722575104",
+        HasMusic: true,
+        MusicId: "3604140002",
+        MusicVolume: 1,
+        MusicStart: 0,
+    },
+    "Sonic Taunt": {
+        Description: "Bro your so annoying!",
+        DevExclusive: false,
+        AnimationId: "75620035730234",
+        HasMusic: true,
+        MusicId: "84030072482531",
+        MusicVolume: 2,
+        MusicStart: 0,
+    },
+    "Tick Tock": {
+        Description: "let me out.",
+        DevExclusive: true,
+        AnimationId: "94942369439512",
+        HasMusic: true,
+        MusicId: "76016018453267",
+        MusicVolume: 2,
+        MusicStart: 0,
+        MusicEnd: 11.31,
+    },
+    "Do the Ash": {
+        Description: "He femboy fr",
+        DevExclusive: true,
+        AnimationId: "102237070573853",
+        HasMusic: true,
+        MusicId: "73967685516080",
+        MusicVolume: 1,
+        MusicStart: 0,
+    },
+}
+
+export default Emotes

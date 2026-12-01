@@ -1,0 +1,34 @@
+-- Handles to ReplicatedStorage.Assets and its three asset folders.
+--
+-- Assets/
+--   Sounds/       every Sound (Characters/<AssetKey>/... are mounted into models at runtime)
+--   Models/       every model, map, cutscene and effect template
+--   Animations/   every Animation (Characters/<AssetKey>/... are mounted into models at runtime)
+--   Maps/         round maps (SpawnPoints/Killers and SpawnPoints/Survivors hold spawn parts)
+
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+export const Assets: Instance = ReplicatedStorage:WaitForChild("Assets")
+export const Sounds: Instance = Assets:WaitForChild("Sounds")
+export const Models: Instance = Assets:WaitForChild("Models")
+export const Animations: Instance = Assets:WaitForChild("Animations")
+export const Maps: Instance = Assets:WaitForChild("Maps")
+
+-- Walks a path of child names below `root`, waiting for each one.
+export function waitPath(root: Instance, ...names: string[]): Instance {
+    let current = root
+    for (const name of names) {
+        current = current:WaitForChild(name)
+    }
+    return current  
+}
+
+-- Walks a path of child names below `root`; nil as soon as one is missing.
+export function findPath(root: Instance, ...names: string[]): Instance | nil {
+    let current: Instance | nil = root
+    for (const name of names) {
+        if (not current) return nil
+        current = current:FindFirstChild(name)
+    }
+    return current
+}

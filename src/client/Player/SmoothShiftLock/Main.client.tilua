@@ -1,0 +1,4 @@
+-- Starts the smooth shift lock.
+import { init } from "./SmoothShiftLock"
+
+init()

@@ -1,0 +1,105 @@
+-- Shows what a player says above their head, typed out letter by letter.
+
+import { Sounds, waitPath } from "../../../../shared/Assets"
+
+const Players = game:GetService("Players")
+const TweenService = game:GetService("TweenService")
+const Debris = game:GetService("Debris")
+
+--// Talk sound template
+const TalkSoundTemplate = waitPath(Sounds, "Chat", "Talk") as Sound
+
+--// Typing delays
+const DEFAULT_DELAY = 0.03
+const PUNCTUATION_DELAYS: { [string]: number } = {
+    ".": 0.4,
+    "!": 0.35,
+    "?": 0.35,
+    ",": 0.4,
+}
+
+const DISPLAY_TIME = 2
+
+--// Cleanup helper
+function clearOldGui(head: Instance) {
+    head:FindFirstChild("Player_Dialogue")?:Destroy()
+}
+
+--// Create dialogue above a player
+function showDialogue(character: Model, text: unknown) {
+    -- Exclude characters with their own TalkHandler
+    if (character:FindFirstChild("TalkHandler")) return
+    if (typeof text ~= "string") return
+
+    const head = character:FindFirstChild("Head")
+    if (not head) return
+
+    clearOldGui(head)
+
+    -- BillboardGui
+    const billboard = Instance.new("BillboardGui")
+    billboard.Name = "Player_Dialogue"
+    billboard.Size = UDim2.new(0, 300, 0, 60)
+    billboard.StudsOffset = Vector3.new(0, 2, 0)
+    billboard.AlwaysOnTop = true
+    billboard.Parent = head
+
+    -- TextLabel
+    const label = Instance.new("TextLabel")
+    label.Size = UDim2.fromScale(1, 1)
+    label.BackgroundTransparency = 1
+    label.Text = ""
+    label.TextWrapped = true
+    label.TextScaled = true
+    label.Font = Enum.Font.Arcade
+    label.TextColor3 = Color3.new(1, 1, 1)
+    label.TextStrokeTransparency = 0
+    label.TextStrokeColor3 = Color3.new(0, 0, 0)
+    label.Parent = billboard
+
+    -- Typing effect
+    for (i = 1, text.length) {
+        const char = text:sub(i, i)
+        label.Text = text:sub(1, i)
+
+        if (char ~= " ") {
+            const sound = TalkSoundTemplate:Clone()
+            sound.Parent = head
+            sound:Play()
+            Debris:AddItem(sound, sound.TimeLength + 0.1)
+        }
+
+        task.wait(PUNCTUATION_DELAYS[char] ?? DEFAULT_DELAY)
+    }
+
+    task.wait(DISPLAY_TIME)
+
+    -- Fade out
+    const fade = TweenService:Create(
+        label,
+        TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+        { TextTransparency: 1 },
+    )
+    fade:Play()
+    fade.Completed:Wait()
+
+    billboard:Destroy()
+}
+
+--// Hook player chat
+function onCharacterAdded(character: Model, player: Player) {
+    -- Do not connect chat if the character has its own TalkHandler
+    if (character:FindFirstChild("TalkHandler")) return
+
+    player.Chatted:Connect(message => showDialogue(character, message))
+}
+
+--// Player handling
+Players.PlayerAdded:Connect(player => {
+    player.CharacterAdded:Connect(character => onCharacterAdded(character, player))
+})
+
+--// Existing players
+for (const player of Players:GetPlayers()) {
+    if (player.Character) onCharacterAdded(player.Character, player)
+}

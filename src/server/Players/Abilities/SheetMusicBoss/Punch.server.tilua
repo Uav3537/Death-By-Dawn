@@ -1,0 +1,17 @@
+-- SheetMusicBoss: Punch
+import { createMeleeAbility } from "../MeleeAbility"
+import { Sounds, findPath } from "../../../../shared/Assets"
+
+createMeleeAbility({
+    ability: "Punch",
+    animation: "Attack",
+    hitSound: "PunchHit",
+    backupSounds: findPath(Sounds, "Abilities", "SheetMusicBoss", "Punch"),
+
+    hitboxAmount: 10,
+    hitboxSize: Vector3.new(4, 7.3, 5),
+    hitboxOffset: CFrame.new(0, -0.7, -1.1),
+    windupDuration: 0.1,
+    damage: 24,
+    finisherFling: Vector3.new(0, 0, -700),
+})

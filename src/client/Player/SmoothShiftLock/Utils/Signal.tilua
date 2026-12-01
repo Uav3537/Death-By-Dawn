@@ -1,0 +1,46 @@
+-- A plain Lua signal (no BindableEvent): each handler runs in its own thread.
+
+export type SignalConnection = {
+    Connected: boolean,
+    Disconnect: (self: SignalConnection) => void,
+}
+
+export default class Signal<T extends unknown[]> {
+    private handlers: ((...args: T) => void)[] = []
+    private destroyed = false
+
+    constructor() {}
+
+    function fire(...args: T) {
+        if (this.destroyed) {
+            warn("Signal is already destroyed.")
+            return
+        }
+
+        for (const handler of [...this.handlers]) {
+            task.spawn(handler, ...args)
+        }
+    }
+
+    function connect(handler: (...args: T) => void): SignalConnection {
+        this.handlers:push(handler)
+
+        const handlers = this.handlers
+        const connection: SignalConnection = {
+            Connected: true,
+            Disconnect(): void {
+                if (not this.Connected) return
+                this.Connected = false
+                const index = handlers:indexOf(handler)
+                if (index) table.remove(handlers, index)
+            },
+        }
+
+        return connection
+    }
+
+    function destroy() {
+        this.destroyed = true
+        this.handlers = []
+    }
+}

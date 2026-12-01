@@ -1,0 +1,60 @@
+import type { CharacterInfo } from "./Types"
+
+const Killers: { [string]: CharacterInfo } = {
+    SonicEXE: {
+        Price: 2011,
+        Name: "Sonic.EXE",
+        DeveloperExclusive: true,
+        Quote: "I AM GOD.",
+        PurchaseQuote: "So many souls to play with. So little time. Wouldn't you agree?",
+        ImageAsset: "rbxassetid://135754105492878",
+    },
+    BlackImpostor: {
+        Price: 777,
+        Badge: 3062226788870266,
+        DeveloperExclusive: true,
+        Name: "Black Impostor",
+        Quote: "You are a very persistent shrimp, aren't you? Well, then.. LET'S DO A LITTLE REMATCH, SHALL WE?",
+        ImageAsset: "http://www.roblox.com/asset/?id=118571753555921",
+    },
+    Flowers: {
+        Price: 7777,
+        Name: "פרחים",
+        DeveloperExclusive: true,
+        Quote: "LET ME SHOW YOU WHERE WE ERASE VIOLATIONS.",
+        PurchaseQuote: "LET ME SHOW YOU WHERE WE ERASE VIOLATIONS.",
+        ImageAsset: "rbxassetid://81242957091747",
+    },
+    Baldi: {
+        Price: 277,
+        Name: "Baldi",
+        DeveloperExclusive: true,
+        Quote: "I HEAR MATH THAT BAD.",
+        PurchaseQuote: "GET OUT WHILE YOU STILL CAAAAAAAANNN!!!!!!",
+        ImageAsset: "rbxassetid://1839468169",
+    },
+    Doombringer: {
+        Price: 5678,
+        Name: "Doombringer",
+        DeveloperExclusive: true,
+        Quote: "MEET. YOUR. DOOM!!!",
+        PurchaseQuote: "The remains of our societies.. all laid in ruins, left none to follow.",
+        ImageAsset: "rbxassetid://1839468169",
+    },
+    Conbi: {
+        Price: 800,
+        Name: "Conbi",
+        DeveloperExclusive: true,
+        Quote: "I don't remember who I was... but something tells me I wasn't meant to do this.",
+        PurchaseQuote: "It feels wrong... but I can't stop.",
+        ImageAsset: "rbxassetid://139741531374884",
+    },
+    Voorhees: {
+        Starter: true,
+        Name: "Voorhees",
+        Quote: "...",
+        ImageAsset: "rbxassetid://139479230134161",
+    },
+}
+
+export default Killers

@@ -1,0 +1,17 @@
+-- Voorhees: Slash
+import { createMeleeAbility } from "../MeleeAbility"
+import { Sounds, findPath } from "../../../../shared/Assets"
+
+createMeleeAbility({
+    ability: "Slash",
+    animation: "Slash",
+    hitSound: "SlashHit",
+    backupSounds: findPath(Sounds, "Abilities", "Voorhees", "Slash"),
+
+    hitboxAmount: 15,
+    hitboxSize: Vector3.new(5, 6.5, 7),
+    hitboxOffset: CFrame.new(0, 0, -2.2),
+    windupDuration: 0.1,
+    damage: 20,
+    finisherFling: Vector3.new(0, 70, 0),
+})

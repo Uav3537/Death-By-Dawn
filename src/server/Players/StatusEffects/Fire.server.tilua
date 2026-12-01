@@ -1,0 +1,109 @@
+-- Burns a character while its Status folder holds a "Fire" NumberValue
+-- (the value is the remaining duration in seconds).
+
+import { Models, waitPath } from "../../../shared/Assets"
+
+const Players = game:GetService("Players")
+
+-- SETTINGS
+const DAMAGE_AMOUNT = 2
+const DAMAGE_INTERVAL = 0.5
+
+const FireEffects = waitPath(Models, "Effects", "StatusEffects", "Fire")
+
+const monitoredCharacters: { [Instance]: boolean } = {}
+
+function getTorso(character: Instance): BasePart | nil {
+    return character:FindFirstChild<BasePart>("Torso")
+        ?? character:FindFirstChild<BasePart>("UpperTorso")
+        ?? character:FindFirstChild<BasePart>("HumanoidRootPart")
+}
+
+function applyFire(character: Instance, fireValue: NumberValue) {
+    const humanoid = character:FindFirstChildOfClass("Humanoid")
+    const torso = getTorso(character)
+    if (not humanoid or not torso) return
+
+    -- Prevent stacking
+    if (torso:FindFirstChild("FireEmitter")) return
+
+    const createdEmitters: ParticleEmitter[] = []
+
+    -- Clone the fire's ParticleEmitters onto the torso
+    for (const obj of FireEffects:GetChildren()) {
+        if (obj:IsA("ParticleEmitter")) {
+            const emitter = obj:Clone()
+            emitter.Name = "FireEmitter"
+            emitter.Parent = torso
+            createdEmitters:push(emitter)
+        }
+    }
+
+    -- Damage + countdown loop
+    task.spawn(() => {
+        while (fireValue.Parent and fireValue.Value > 0 and humanoid.Health > 0) {
+            humanoid:TakeDamage(DAMAGE_AMOUNT)
+            fireValue.Value -= DAMAGE_INTERVAL
+            task.wait(DAMAGE_INTERVAL)
+        }
+
+        -- Cleanup after duration ends
+        if (fireValue.Parent) {
+            task.wait(1)
+            for (const emitter of createdEmitters) {
+                if (emitter.Parent) emitter:Destroy()
+            }
+            fireValue:Destroy()
+        }
+    })
+}
+
+-- Monitor a character/NPC/rig
+function monitorCharacter(character: Instance) {
+    if (monitoredCharacters[character]) return
+
+    -- Must be a Model with a Humanoid
+    if (not character:FindFirstChildOfClass("Humanoid")) return
+
+    -- Wait for Status to be created
+    const status = character:FindFirstChild("Status") ?? character:WaitForChild("Status", 5)
+    if (not status) return
+
+    monitoredCharacters[character] = true
+
+    -- Fire that already exists
+    for (const child of status:GetChildren()) {
+        if (child:IsA("NumberValue") and child.Name == "Fire") applyFire(character, child)
+    }
+
+    -- Fire added later
+    status.ChildAdded:Connect(child => {
+        if (child:IsA("NumberValue") and child.Name == "Fire") applyFire(character, child)
+    })
+
+    -- Stop tracking when the character is removed
+    character.AncestryChanged:Connect((_, parent) => {
+        if (not parent) monitoredCharacters[character] = nil
+    })
+}
+
+-- Monitor players
+Players.PlayerAdded:Connect(player => {
+    player.CharacterAdded:Connect(character => monitorCharacter(character))
+    if (player.Character) monitorCharacter(player.Character)
+})
+
+-- Players already in-game
+for (const player of Players:GetPlayers()) {
+    if (player.Character) monitorCharacter(player.Character)
+}
+
+-- NPCs and rigs already in Workspace
+for (const obj of workspace:GetDescendants()) {
+    if (obj:IsA("Model") and obj:FindFirstChildOfClass("Humanoid")) monitorCharacter(obj)
+}
+
+-- NPCs/rigs added to Workspace later
+workspace.DescendantAdded:Connect(obj => {
+    if (obj:IsA("Model") and obj:FindFirstChildOfClass("Humanoid")) monitorCharacter(obj)
+})

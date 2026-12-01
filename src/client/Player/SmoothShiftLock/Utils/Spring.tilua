@@ -1,0 +1,145 @@
+-- A damped spring over Vector3, evaluated analytically from the time it was
+-- last changed (so it needs no stepping).
+
+-- An object, not a tuple: the compiler lowers a tuple-returning method call
+-- through tilua_roblox.values, which wraps the array a second time.
+type State = { position: Vector3, velocity: Vector3 }
+
+export default class Spring {
+    private clock: () => number
+    private time0: number
+    private position0: Vector3
+    private velocity0: Vector3
+    private target0: Vector3
+    private damper0 = 1
+    private speed0 = 1
+
+    constructor(initial: Vector3, clock?: () => number) {
+        this.clock = clock ?? os.clock
+        this.time0 = this.clock()
+        this.position0 = initial
+        this.velocity0 = initial * 0
+        this.target0 = initial
+    }
+
+    private function positionVelocity(now: number): State {
+        const p0 = this.position0
+        const v0 = this.velocity0
+        const p1 = this.target0
+        const d = this.damper0
+        const s = this.speed0
+
+        const t = s * (now - this.time0)
+        const d2 = d * d
+
+        let h: number
+        let si: number
+        let co: number
+
+        if (d2 < 1) {
+            h = math.sqrt(1 - d2)
+            const ep = math.exp(-d * t) / h
+            co = ep * math.cos(h * t)
+            si = ep * math.sin(h * t)
+        } elseif (d2 == 1) {
+            h = 1
+            const ep = math.exp(-d * t) / h
+            co = ep
+            si = ep * t
+        } else {
+            h = math.sqrt(d2 - 1)
+            const u = math.exp((-d + h) * t) / (2 * h)
+            const v = math.exp((-d - h) * t) / (2 * h)
+            co = u + v
+            si = u - v
+        }
+
+        const a0 = h * co + d * si
+        const a1 = 1 - (h * co + d * si)
+        const a2 = si / s
+
+        const b0 = -s * si
+        const b1 = s * si
+        const b2 = h * co - d * si
+
+        return {
+            position: p0 * a0 + p1 * a1 + v0 * a2,
+            velocity: p0 * b0 + p1 * b1 + v0 * b2,
+        }
+    }
+
+    -- Re-bases the spring at the current time before a parameter changes
+    private function rebase(): number {
+        const now = this.clock()
+        const { position, velocity } = this:positionVelocity(now)
+        this.position0 = position
+        this.velocity0 = velocity
+        this.time0 = now
+        return now
+    }
+
+    get Position(): Vector3 {
+        const position = this:positionVelocity(this.clock()).position
+        return position
+    }
+
+    set Position(value: Vector3) {
+        const now = this.clock()
+        const velocity = this:positionVelocity(now).velocity
+        this.position0 = value
+        this.velocity0 = velocity
+        this.time0 = now
+    }
+
+    get Velocity(): Vector3 {
+        const velocity = this:positionVelocity(this.clock()).velocity
+        return velocity
+    }
+
+    set Velocity(value: Vector3) {
+        const now = this.clock()
+        const position = this:positionVelocity(now).position
+        this.position0 = position
+        this.velocity0 = value
+        this.time0 = now
+    }
+
+    get Target(): Vector3 {
+        return this.target0
+    }
+
+    set Target(value: Vector3) {
+        this:rebase()
+        this.target0 = value
+    }
+
+    get Damper(): number {
+        return this.damper0
+    }
+
+    set Damper(value: number) {
+        this:rebase()
+        this.damper0 = value
+    }
+
+    get Speed(): number {
+        return this.speed0
+    }
+
+    set Speed(value: number) {
+        this:rebase()
+        this.speed0 = value < 0 ? 0 : value
+    }
+
+    function impulse(velocity: Vector3) {
+        this.Velocity = this.Velocity + velocity
+    }
+
+    function timeSkip(delta: number) {
+        const now = this.clock()
+        const { position, velocity } = this:positionVelocity(now + delta)
+        this.position0 = position
+        this.velocity0 = velocity
+        this.time0 = now
+    }
+}
